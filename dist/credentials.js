@@ -52,7 +52,9 @@ async function getKeyring() {
         return null;
     try {
         const { AsyncEntry } = await import('@napi-rs/keyring');
-        const entry = new AsyncEntry(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT);
+        // On Linux, require the Secret Service. The package's default falls back to
+        // the kernel keyring, which is cleared on reboot and would strand the store.
+        const entry = new AsyncEntry(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT, { linux: { store: 'secret-service' } });
         return {
             get: () => entry.getPassword(),
             set: (value) => entry.setPassword(value),

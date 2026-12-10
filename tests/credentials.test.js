@@ -172,8 +172,8 @@ describe('credential store', () => {
       creds.setKeyringForTests(undefined);
       await creds.setCredential('resy-api-key', 'ci-key');
       expect(await creds.getCredential('resy-api-key')).toBe('ci-key');
-      expect(['plaintext-file', 'os-keychain']).toContain(await creds.getStorageMode());
-      console.log(`storage mode with the real keychain module on CI: ${await creds.getStorageMode()}`);
+      // Not the kernel keyring, which would lose the key on reboot.
+      expect(await creds.getStorageMode()).toBe('plaintext-file');
     },
     15000
   );

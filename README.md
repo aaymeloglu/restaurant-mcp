@@ -162,7 +162,7 @@ Searches, checks availability, and books the best matching slot in one call.
 
 **How credentials are stored.** They live in `~/.restaurant-mcp/credentials.v2.json` (mode 0600), encrypted with AES-256-GCM. The key is random, generated on first use, and kept in the operating system's keychain: macOS Keychain, Windows Credential Manager, or the Secret Service on Linux (GNOME Keyring, KWallet), via [@napi-rs/keyring](https://github.com/Brooooooklyn/keyring-node).
 
-**When there is no keychain.** On a machine without one, such as a headless Linux server, the file is written **unencrypted**, still mode 0600, and the server says so on stderr. `npm run setup -- status` and `check_auth_status` both report which mode is in use. Set `RESTAURANT_MCP_KEYCHAIN=off` to force this mode.
+**When there is no keychain.** On a machine without one, such as a headless Linux server with no Secret Service running, the file is written **unencrypted**, still mode 0600, and the server says so on stderr. `npm run setup -- status` and `check_auth_status` both report which mode is in use. Set `RESTAURANT_MCP_KEYCHAIN=off` to force this mode.
 
 **What this does and doesn't protect against.** Encryption with a keychain-held key protects the file if it is copied off the machine: a backup, a synced folder, a stolen disk image. It does not protect against other software running as you. Anything running under your user account, including a coding agent with shell access, can ask the keychain for the key the same way this server does.
 
