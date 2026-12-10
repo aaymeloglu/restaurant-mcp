@@ -128,17 +128,15 @@ blocks automated browsers, so the session has to be copied over by hand.
 Open ${OPENTABLE_URL} in your browser, open the developer console and run:
 
   copy(document.cookie)          then paste below as the cookie string
-  copy(window.__CSRF_TOKEN__)    then paste below as the CSRF token
 
 To book (not just search), also sign in and copy the value of the "${AUTH_COOKIE}"
 cookie from the browser's cookie viewer (developer tools > Application > Cookies).
 `);
     const cookies = await askSecret('Cookie string (hidden): ');
-    const csrf = await askSecret('CSRF token (hidden): ');
-    if (!cookies || !csrf)
-        throw new Error('Cookie string and CSRF token are both required; nothing was changed.');
+    if (!cookies)
+        throw new Error('No cookie string entered; nothing was changed.');
     const authCookie = await askSecret(`${AUTH_COOKIE} value (hidden, Enter to skip): `);
-    await openTableClient.setSession(cookies, csrf, null, authCookie || null);
+    await openTableClient.setSession(cookies, null, null, authCookie || null);
     console.log(`OpenTable session stored (${cookies.length} characters of cookies${authCookie ? ', signed in' : ''}).`);
 }
 // ---------------------------------------------------------------------------

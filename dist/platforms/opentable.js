@@ -6,6 +6,9 @@ import { cache, CacheKeys, CacheTTL } from '../services/cache.js';
 import { rateLimiter } from '../services/rate-limiter.js';
 const GQL_URL = 'https://www.opentable.com/dapi/fe/gql';
 const BOOKING_URL = 'https://www.opentable.com/dapi/booking/make-reservation';
+// OpenTable's pages no longer set window.__CSRF_TOKEN__, and its own frontend
+// sends this literal string in the x-csrf-token header. Match it.
+const NO_CSRF_TOKEN = 'undefined';
 // Default persisted query hashes -- overridden via the set_opentable_hashes tool when stale
 const DEFAULT_HASHES = {
     Autocomplete: 'fe1d118abd4c227750693027c2414d43014c2493f64f49bcef5a65274ce9c3c3',
@@ -43,7 +46,7 @@ export class OpenTablePlatformClient extends BasePlatformClient {
     /**
      * Load session from stored credentials. Session includes:
      * - cookies: full cookie string for OT requests
-     * - csrfToken: x-csrf-token from OT page
+     * - csrfToken: x-csrf-token value; the literal "undefined" unless one was stored
      * - hashes: persisted query hashes (optional override)
      * - authCookie: authCke value for booking (optional, separate from session cookies)
      */
@@ -56,7 +59,7 @@ export class OpenTablePlatformClient extends BasePlatformClient {
             getCredential('opentable-hashes'),
             getCredential('opentable-auth-cookie'),
         ]);
-        if (!cookies || !csrfToken)
+        if (!cookies)
             return null;
         let hashes = { ...DEFAULT_HASHES };
         if (hashesJson) {
@@ -67,7 +70,7 @@ export class OpenTablePlatformClient extends BasePlatformClient {
                 // Ignore malformed stored hashes; defaults still apply
             }
         }
-        return { cookies, csrfToken, hashes, authCookie };
+        return { cookies, csrfToken: csrfToken || NO_CSRF_TOKEN, hashes, authCookie };
     }
     /**
      * Store a new session. Called by the setup script.
@@ -75,7 +78,7 @@ export class OpenTablePlatformClient extends BasePlatformClient {
     async setSession(cookies, csrfToken, hashes, authCookie) {
         await setCredentials({
             'opentable-cookies': cookies,
-            'opentable-csrf': csrfToken,
+            'opentable-csrf': csrfToken || NO_CSRF_TOKEN,
             'opentable-hashes': hashes ? JSON.stringify(hashes) : undefined,
             'opentable-auth-cookie': authCookie || undefined,
         });
@@ -221,8 +224,9 @@ export class OpenTablePlatformClient extends BasePlatformClient {
             return slots;
         }
         catch (error) {
+            // Report the failure. Returning no slots here would read as "fully booked".
             console.error('OpenTable availability error:', error instanceof Error ? error.message : error);
-            return [];
+            throw error;
         }
     }
     async getDetails(_id) {

@@ -139,11 +139,16 @@ describe('OpenTablePlatformClient', () => {
       expect(slots).toEqual([]);
     });
 
-    it('returns empty array on error', async () => {
+    it('reports a failure instead of returning no slots', async () => {
       await injectSession(client);
       mockFetch.mockRejectedValueOnce(new Error('timeout'));
-      const slots = await client.getAvailability('31468', '2026-04-05', 2);
-      expect(slots).toEqual([]);
+      await expect(client.getAvailability('31468', '2026-04-05', 2)).rejects.toThrow('timeout');
+    });
+
+    it('reports a blocked request instead of returning no slots', async () => {
+      await injectSession(client);
+      mockFetch.mockResolvedValue(mockJsonResponse({}, 403));
+      await expect(client.getAvailability('31468', '2026-04-05', 2)).rejects.toThrow('403');
     });
   });
 
@@ -175,6 +180,13 @@ describe('OpenTablePlatformClient', () => {
     it('stores session and makes isAvailable return true', async () => {
       expect(await client.isAvailable()).toBe(false);
       await client.setSession('cookies=abc', 'csrf-123', null, null);
+      expect(await client.isAvailable()).toBe(true);
+    });
+
+    it('needs only cookies, and sends the header value OpenTable\'s own page sends', async () => {
+      await client.setSession('cookies=abc', null, null, null);
+      const session = await client.getSession();
+      expect(session.csrfToken).toBe('undefined');
       expect(await client.isAvailable()).toBe(true);
     });
 

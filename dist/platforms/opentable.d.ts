@@ -18,7 +18,7 @@ export declare class OpenTablePlatformClient extends BasePlatformClient {
     /**
      * Load session from stored credentials. Session includes:
      * - cookies: full cookie string for OT requests
-     * - csrfToken: x-csrf-token from OT page
+     * - csrfToken: x-csrf-token value; the literal "undefined" unless one was stored
      * - hashes: persisted query hashes (optional override)
      * - authCookie: authCke value for booking (optional, separate from session cookies)
      */
@@ -26,7 +26,7 @@ export declare class OpenTablePlatformClient extends BasePlatformClient {
     /**
      * Store a new session. Called by the setup script.
      */
-    setSession(cookies: string, csrfToken: string, hashes: Record<string, string> | null, authCookie: string | null): Promise<void>;
+    setSession(cookies: string, csrfToken: string | null, hashes: Record<string, string> | null, authCookie: string | null): Promise<void>;
     /**
      * Override persisted query hashes. These identify OpenTable's GraphQL
      * queries and are not secret. New values are merged over stored ones.
