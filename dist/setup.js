@@ -145,13 +145,12 @@ cookie from the browser's cookie viewer (developer tools > Application > Cookies
 // Status
 // ---------------------------------------------------------------------------
 async function showStatus() {
-    const [resy, opentable, hasSession] = await Promise.all([
+    const [mode, resy, opentable, hasSession] = await Promise.all([
+        getStorageMode(),
         getResyAuthStatus(),
         getOpenTableAuthStatus(),
         openTableClient.isAvailable(),
     ]);
-    // Read last: the calls above may have just migrated an older store.
-    const mode = await getStorageMode();
     const storage = mode === 'os-keychain' ? `${storePath()} (encrypted; key in the OS keychain)`
         : mode === 'plaintext-file' ? `${storePath()} (NOT encrypted; no OS keychain available)`
             : 'nothing stored yet';

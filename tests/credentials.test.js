@@ -1,8 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { promises as fs } from 'fs';
-import { tmpdir, homedir } from 'os';
+import { tmpdir } from 'os';
 import { join } from 'path';
-import * as crypto from 'crypto';
 
 const creds = await import('../dist/credentials.js');
 
@@ -19,14 +18,6 @@ function fakeKeyring() {
       state.value = v;
     },
   };
-}
-
-function writeLegacyStore(dir, store) {
-  const key = crypto.scryptSync(`${homedir()}-restaurant-mcp-v1`, 'restaurant-mcp-salt', 32);
-  const iv = crypto.randomBytes(16);
-  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
-  const data = Buffer.concat([cipher.update(JSON.stringify(store), 'utf8'), cipher.final()]);
-  return fs.writeFile(join(dir, 'credentials.enc'), Buffer.concat([iv, cipher.getAuthTag(), data]));
 }
 
 describe('credential store', () => {
@@ -110,40 +101,6 @@ describe('credential store', () => {
     expect(file.store['resy-api-key']).toBe('plain-key');
     expect(await creds.getStorageMode()).toBe('plaintext-file');
     expect(await creds.getCredential('resy-api-key')).toBe('plain-key');
-  });
-
-  it('migrates a pre-v2 store and removes it', async () => {
-    await writeLegacyStore(dir, { 'resy-api-key': 'old-key', 'resy-password': 'old-pass' });
-
-    expect(await creds.getCredential('resy-api-key')).toBe('old-key');
-    expect(await creds.getCredential('resy-password')).toBe('old-pass');
-    expect(JSON.parse(await fs.readFile(creds.storePath(), 'utf8')).mode).toBe('os-keychain');
-    await expect(fs.stat(join(dir, 'credentials.enc'))).rejects.toThrow();
-  });
-
-  it('migrates once when several reads arrive together', async () => {
-    await writeLegacyStore(dir, { 'resy-api-key': 'old-key', 'resy-email': 'a@example.com' });
-
-    const [key, email, status, mode] = await Promise.all([
-      creds.getCredential('resy-api-key'),
-      creds.getCredential('resy-email'),
-      creds.getResyAuthStatus(),
-      creds.getOpenTableAuthStatus(),
-    ]);
-    expect(key).toBe('old-key');
-    expect(email).toBe('a@example.com');
-    expect(status.hasApiKey).toBe(true);
-    expect(mode.platform).toBe('opentable');
-    expect(await creds.getStorageMode()).toBe('os-keychain');
-    expect((await fs.readdir(dir)).sort()).toEqual(['credentials.v2.json']);
-    expect(await creds.getCredential('resy-api-key')).toBe('old-key');
-  });
-
-  it('ignores a pre-v2 store once a current one exists', async () => {
-    await creds.setCredential('resy-api-key', 'current');
-    await writeLegacyStore(dir, { 'resy-api-key': 'stale' });
-
-    expect(await creds.getCredential('resy-api-key')).toBe('current');
   });
 
   it('keeps every value when writes overlap', async () => {

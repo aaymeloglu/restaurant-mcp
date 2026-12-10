@@ -1,6 +1,5 @@
 node_modules/
 *.log
 .env
-credentials.enc
-credentials.v2.json
+credentials.json
 .DS_Store

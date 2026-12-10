@@ -5,7 +5,7 @@ import * as crypto from 'crypto';
 /**
  * Credential storage.
  *
- * Credentials live in one file, `credentials.v2.json`, in the store directory
+ * Credentials live in one file, `credentials.json`, in the store directory
  * (`~/.restaurant-mcp`, or `RESTAURANT_MCP_DIR`). The file is encrypted with
  * AES-256-GCM under a random 256-bit key that is kept in the operating
  * system's keychain (macOS Keychain, Windows Credential Manager, or the Linux
@@ -21,8 +21,7 @@ import * as crypto from 'crypto';
  */
 const KEYCHAIN_SERVICE = 'restaurant-mcp';
 const KEYCHAIN_ACCOUNT = 'credential-store-key';
-const STORE_FILE = 'credentials.v2.json';
-const LEGACY_FILE = 'credentials.enc';
+const STORE_FILE = 'credentials.json';
 export class CredentialStoreError extends Error {
     constructor(message) {
         super(message);
@@ -121,7 +120,6 @@ function encrypt(store, key) {
     const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
     const data = Buffer.concat([cipher.update(JSON.stringify(store), 'utf8'), cipher.final()]);
     return {
-        version: 2,
         mode: 'os-keychain',
         iv: iv.toString('base64'),
         tag: cipher.getAuthTag().toString('base64'),
@@ -133,23 +131,6 @@ function decrypt(file, key) {
     decipher.setAuthTag(Buffer.from(file.tag, 'base64'));
     const plain = Buffer.concat([decipher.update(Buffer.from(file.data, 'base64')), decipher.final()]);
     return JSON.parse(plain.toString('utf8'));
-}
-/**
- * Stores written before version 2 were AES-256-GCM under a key derived from
- * the home directory path. That key is reproducible by anyone who can read the
- * file, so it is read once here and replaced.
- */
-function decryptLegacy(encrypted) {
-    try {
-        const key = crypto.scryptSync(`${homedir()}-restaurant-mcp-v1`, 'restaurant-mcp-salt', 32);
-        const decipher = crypto.createDecipheriv('aes-256-gcm', key, encrypted.subarray(0, 16));
-        decipher.setAuthTag(encrypted.subarray(16, 32));
-        const plain = Buffer.concat([decipher.update(encrypted.subarray(32)), decipher.final()]);
-        return JSON.parse(plain.toString('utf8'));
-    }
-    catch {
-        return null;
-    }
 }
 async function readIfExists(path) {
     try {
@@ -176,11 +157,11 @@ async function readStore() {
     catch {
         throw new CredentialStoreError(`${path} is not a valid credential store. ${LOCKED_HELP}`);
     }
-    if (file.version !== 2) {
-        throw new CredentialStoreError(`${path} has an unsupported version. ${LOCKED_HELP}`);
-    }
     if (file.mode === 'plaintext-file')
         return file.store;
+    if (file.mode !== 'os-keychain') {
+        throw new CredentialStoreError(`${path} is not a valid credential store. ${LOCKED_HELP}`);
+    }
     const key = await readKey();
     if (!key) {
         throw new CredentialStoreError(`${path} is encrypted, and its key could not be read from the OS keychain. ${LOCKED_HELP}`);
@@ -192,29 +173,8 @@ async function readStore() {
         throw new CredentialStoreError(`${path} could not be decrypted with the key in the OS keychain. ${LOCKED_HELP}`);
     }
 }
-/**
- * Load the store, migrating one from before version 2 if that is all there is.
- * Must run under the write lock, because migration writes.
- */
-async function loadLocked() {
-    const current = await readStore();
-    if (current)
-        return current;
-    const legacyPath = join(storeDir(), LEGACY_FILE);
-    const legacyRaw = await readIfExists(legacyPath);
-    if (legacyRaw) {
-        const legacy = decryptLegacy(legacyRaw);
-        if (legacy) {
-            await saveCredentials(legacy);
-            await fs.rm(legacyPath, { force: true });
-            return legacy;
-        }
-    }
-    return {};
-}
 async function loadCredentials() {
-    // The common case needs no lock. Only a first run after upgrading migrates.
-    return (await readStore()) ?? withWriteLock(loadLocked);
+    return (await readStore()) ?? {};
 }
 async function saveCredentials(store) {
     const dir = storeDir();
@@ -225,7 +185,7 @@ async function saveCredentials(store) {
         file = encrypt(store, key);
     }
     else {
-        file = { version: 2, mode: 'plaintext-file', store };
+        file = { mode: 'plaintext-file', store };
         if (!warnedPlaintext) {
             warnedPlaintext = true;
             console.error(`restaurant-mcp: no OS keychain is available, so ${storePath()} is stored unencrypted (file mode 0600).`);
@@ -294,7 +254,7 @@ export async function setCredential(key, value) {
 /** Store several credentials in one write. */
 export async function setCredentials(values) {
     await withWriteLock(async () => {
-        const store = await loadLocked();
+        const store = await loadCredentials();
         for (const [key, value] of Object.entries(values)) {
             if (value !== undefined)
                 store[key] = value;
@@ -304,7 +264,7 @@ export async function setCredentials(values) {
 }
 export async function deleteCredential(key) {
     return withWriteLock(async () => {
-        const store = await loadLocked();
+        const store = await loadCredentials();
         if (key in store) {
             delete store[key];
             await saveCredentials(store);
