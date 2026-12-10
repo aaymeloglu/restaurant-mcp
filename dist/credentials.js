@@ -58,8 +58,14 @@ async function getKeyring() {
             set: (value) => entry.setPassword(value),
         };
     }
-    catch {
-        // The native module has no build for this platform.
+    catch (error) {
+        // Not installed at all: the checkout was updated without `npm install`.
+        // Say so, rather than quietly storing credentials unencrypted.
+        const { code, message } = error;
+        if (code === 'ERR_MODULE_NOT_FOUND' && message.includes("'@napi-rs/keyring'")) {
+            throw new CredentialStoreError('The @napi-rs/keyring package is missing. Run `npm install` in the restaurant-mcp directory.');
+        }
+        // Installed, but with no native build for this platform.
         return null;
     }
 }

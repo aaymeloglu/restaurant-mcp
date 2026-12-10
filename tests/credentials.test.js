@@ -164,6 +164,20 @@ describe('credential store', () => {
     expect(await creds.getStoredCredential('resy-api-key')).toBe('stored');
   });
 
+  // The real keychain module, on a CI runner that has no Secret Service. Not run
+  // on a developer machine, where it would write to the real keychain.
+  it.runIf(process.env.CI && process.platform === 'linux')(
+    'falls back cleanly with the real keychain module and no Secret Service',
+    async () => {
+      creds.setKeyringForTests(undefined);
+      await creds.setCredential('resy-api-key', 'ci-key');
+      expect(await creds.getCredential('resy-api-key')).toBe('ci-key');
+      expect(['plaintext-file', 'os-keychain']).toContain(await creds.getStorageMode());
+      console.log(`storage mode with the real keychain module on CI: ${await creds.getStorageMode()}`);
+    },
+    15000
+  );
+
   it('works from environment variables alone, with no file and no keychain', async () => {
     creds.setKeyringForTests(null);
     process.env.API_KEY = 'env-only';

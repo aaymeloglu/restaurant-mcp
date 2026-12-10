@@ -59,7 +59,9 @@ OpenTable's API is behind Akamai Bot Manager, which only answers requests that c
 3. Run `copy(window.__CSRF_TOKEN__)` and paste it at the CSRF prompt.
 4. To book, not just search: sign in to OpenTable, find the `authCke` cookie under developer tools > Application > Cookies, and paste its value at the last prompt. Press Enter there to skip.
 
-Input is hidden as you paste. After this, `search_restaurants` returns results from both Resy and OpenTable, and `check_availability` works for `opentable-*` restaurant IDs.
+Input is hidden as you paste. With a working session, `search_restaurants` returns results from both Resy and OpenTable, and `check_availability` works for `opentable-*` restaurant IDs.
+
+**Untested in this version.** `document.cookie` can't see cookies marked httpOnly, and at least two of Akamai's (`ak_bmsc`, `bm_s`) are. Whether OpenTable accepts a session without them has not been confirmed since the setup script replaced the old tool. If search still fails after pasting, copy the full `Cookie` request header from the network tab instead and paste that at the cookie prompt.
 
 **Session expiry:** the cookies last hours to days. When they expire, OpenTable calls fail with an error that says to re-run `npm run setup -- opentable`.
 
@@ -166,7 +168,7 @@ Searches, checks availability, and books the best matching slot in one call.
 
 **If the store can't be unlocked.** A store whose key is missing or unreadable is left untouched, and every call fails with an error that says so. Nothing overwrites it.
 
-**Upgrading.** Earlier versions kept credentials in `credentials.enc`, encrypted with a key derived from your home directory path, which anyone able to read the file could reproduce. The first run of this version moves that file's contents into the new store and deletes it.
+**Upgrading.** Earlier versions kept credentials in `credentials.enc`, encrypted with a key derived from your home directory path, which anyone able to read the file could reproduce. The first run of this version moves that file's contents into the new store and deletes it. Run `npm install` after pulling, before that first run: the keychain package is a new dependency, and without it the server stops with an error that says so. Restart any agent sessions that were already running, since they keep the old server code.
 
 Also:
 
