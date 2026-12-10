@@ -226,6 +226,7 @@ const ENV_VAR_MAP = {
     'opentable-auth-cookie': 'OPENTABLE_AUTH_COOKIE',
     'opentable-phone': 'OPENTABLE_PHONE',
     'opentable-cookies': 'OPENTABLE_COOKIES',
+    'opentable-user-agent': 'OPENTABLE_USER_AGENT',
     'opentable-csrf': 'OPENTABLE_CSRF',
     'opentable-hashes': 'OPENTABLE_HASHES',
 };

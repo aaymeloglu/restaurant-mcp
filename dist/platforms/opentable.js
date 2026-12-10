@@ -6,10 +6,33 @@ import { cache, CacheKeys, CacheTTL } from '../services/cache.js';
 import { rateLimiter } from '../services/rate-limiter.js';
 const GQL_URL = 'https://www.opentable.com/dapi/fe/gql';
 const BOOKING_URL = 'https://www.opentable.com/dapi/booking/make-reservation';
+// OpenTable's pages no longer set window.__CSRF_TOKEN__, and its own frontend
+// sends this literal string in the x-csrf-token header. Match it.
+const NO_CSRF_TOKEN = 'undefined';
+// OpenTable's bot protection rejects API calls that lack the client-hint
+// headers a real Chrome sends, so the client sends a full browser header set.
+// The user agent can be replaced with the one from the browser the cookies
+// came from, by setting OPENTABLE_USER_AGENT.
+const DEFAULT_USER_AGENT = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36';
+export function browserHeaders(userAgent) {
+    // The client hints below describe Chrome, so any other browser's user agent
+    // would contradict them. Fall back to the default in that case.
+    if (!/Chrome\/\d+/.test(userAgent) || /Edg\/|OPR\//.test(userAgent))
+        userAgent = DEFAULT_USER_AGENT;
+    const major = userAgent.match(/Chrome\/(\d+)/)[1];
+    const platform = /Windows/.test(userAgent) ? 'Windows' : /Linux|X11/.test(userAgent) ? 'Linux' : 'macOS';
+    return {
+        'User-Agent': userAgent,
+        'Accept': '*/*',
+        'sec-ch-ua': `"Chromium";v="${major}", "Not/A)Brand";v="8"`,
+        'sec-ch-ua-mobile': '?0',
+        'sec-ch-ua-platform': `"${platform}"`,
+    };
+}
 // Default persisted query hashes -- overridden via the set_opentable_hashes tool when stale
 const DEFAULT_HASHES = {
     Autocomplete: 'fe1d118abd4c227750693027c2414d43014c2493f64f49bcef5a65274ce9c3c3',
-    RestaurantsAvailability: 'b2d05a06151b3cb21d9dfce4f021303eeba288fac347068b29c1cb66badc46af',
+    RestaurantsAvailability: '9d41be178447f0688ceebc509e9e1d8b68c48c02e37a6a5fe313a8231975a4a0',
 };
 // City coordinates for search
 const CITY_COORDS = {
@@ -43,20 +66,21 @@ export class OpenTablePlatformClient extends BasePlatformClient {
     /**
      * Load session from stored credentials. Session includes:
      * - cookies: full cookie string for OT requests
-     * - csrfToken: x-csrf-token from OT page
+     * - csrfToken: x-csrf-token value; the literal "undefined" unless one was stored
      * - hashes: persisted query hashes (optional override)
      * - authCookie: authCke value for booking (optional, separate from session cookies)
      */
     async getSession() {
         // Read the store every time: the session is written by the setup script,
         // a separate process, and a cached copy would outlive a refresh.
-        const [cookies, csrfToken, hashesJson, authCookie] = await Promise.all([
+        const [cookies, csrfToken, hashesJson, authCookie, userAgent] = await Promise.all([
             getCredential('opentable-cookies'),
             getCredential('opentable-csrf'),
             getCredential('opentable-hashes'),
             getCredential('opentable-auth-cookie'),
+            getCredential('opentable-user-agent'),
         ]);
-        if (!cookies || !csrfToken)
+        if (!cookies)
             return null;
         let hashes = { ...DEFAULT_HASHES };
         if (hashesJson) {
@@ -67,17 +91,18 @@ export class OpenTablePlatformClient extends BasePlatformClient {
                 // Ignore malformed stored hashes; defaults still apply
             }
         }
-        return { cookies, csrfToken, hashes, authCookie };
+        return { cookies, csrfToken: csrfToken || NO_CSRF_TOKEN, hashes, authCookie, userAgent: userAgent || DEFAULT_USER_AGENT };
     }
     /**
      * Store a new session. Called by the setup script.
      */
-    async setSession(cookies, csrfToken, hashes, authCookie) {
+    async setSession(cookies, csrfToken, hashes, authCookie, userAgent = null) {
         await setCredentials({
             'opentable-cookies': cookies,
-            'opentable-csrf': csrfToken,
+            'opentable-csrf': csrfToken || NO_CSRF_TOKEN,
             'opentable-hashes': hashes ? JSON.stringify(hashes) : undefined,
             'opentable-auth-cookie': authCookie || undefined,
+            'opentable-user-agent': userAgent || undefined,
         });
     }
     /**
@@ -100,7 +125,9 @@ export class OpenTablePlatformClient extends BasePlatformClient {
     getHeaders(session) {
         return {
             'Content-Type': 'application/json',
-            'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+            ...browserHeaders(session.userAgent),
+            'ot-page-group': 'seo-landing-home',
+            'ot-page-type': 'home',
             'Origin': 'https://www.opentable.com',
             'Referer': 'https://www.opentable.com/',
             'x-csrf-token': session.csrfToken,
@@ -129,20 +156,14 @@ export class OpenTablePlatformClient extends BasePlatformClient {
                 },
             }),
         });
-        let response = await doFetch();
-        // Akamai may challenge requests with a 403; retry with a brief pause
+        const response = await doFetch();
+        // No retry on 403: it comes from OpenTable's bot protection, and repeating
+        // a blocked request extends the block.
         if (response.status === 403) {
-            console.error(`OpenTable ${operationName}: got 403, retrying after 500ms...`);
-            await new Promise((r) => setTimeout(r, 500));
-            response = await doFetch();
+            throw new Error(`OpenTable blocked the request (403). Either it is rate limiting this session (wait 15 minutes or more before trying again) or the browser session has expired. ${setupHint('opentable')}`);
         }
-        if (response.status === 403) {
-            console.error(`OpenTable ${operationName}: got 403 again on retry, trying once more after 1s...`);
-            await new Promise((r) => setTimeout(r, 1000));
-            response = await doFetch();
-        }
-        if (response.status === 403) {
-            throw new Error(`OpenTable API returned 403; the browser session has probably expired. ${setupHint('opentable')}`);
+        if (response.status === 409) {
+            throw new Error(`OpenTable no longer recognises the stored query hash for ${operationName}. Pass the current hash to set_opentable_hashes.`);
         }
         if (!response.ok) {
             throw new Error(`OpenTable API returned ${response.status}`);
@@ -177,53 +198,76 @@ export class OpenTablePlatformClient extends BasePlatformClient {
         }
     }
     async getAvailability(id, date, partySize, requestedTime = '19:00') {
-        const numericId = typeof id === 'string' ? parseInt(this.extractId(id), 10) : id;
-        const cacheKey = CacheKeys.availability(this.name, numericId, date, partySize);
-        const cached = cache.get(cacheKey);
-        if (cached)
-            return cached;
+        const numericId = this.numericId(id);
+        return (await this.getAvailabilityMany([numericId], date, partySize, requestedTime)).get(numericId) ?? [];
+    }
+    /**
+     * Availability for several restaurants in one request. OpenTable's query
+     * takes a list of restaurants, and its bot protection counts requests, so
+     * one batched call is much safer than one call per restaurant.
+     */
+    async getAvailabilityMany(ids, date, partySize, requestedTime = '19:00') {
+        const numericIds = [...new Set(ids.map((id) => this.numericId(id)))];
+        const result = new Map();
+        const missing = [];
+        for (const id of numericIds) {
+            const cached = cache.get(CacheKeys.availability(this.name, id, date, partySize));
+            if (cached)
+                result.set(id, cached);
+            else
+                missing.push(id);
+        }
+        if (missing.length === 0)
+            return result;
         try {
             const data = await this.gql('RestaurantsAvailability', {
                 onlyPop: false,
-                requestNewAvailability: true,
                 forwardDays: 0,
                 requireTimes: true,
                 requireTypes: ['Standard', 'Experience'],
-                restaurantIds: [numericId],
+                restaurantIds: missing,
                 date,
                 time: requestedTime,
                 partySize,
                 databaseRegion: 'NA',
             });
-            const avail = data?.data?.availability?.[0];
-            if (!avail?.availabilityDays?.length)
-                return [];
             // Slot offsets are relative to the requested time
             const [baseH, baseM] = requestedTime.split(':').map(Number);
             const baseMinutes = baseH * 60 + baseM;
-            const slots = [];
-            for (const day of avail.availabilityDays) {
-                for (const slot of (day.slots || [])) {
-                    if (!slot.isAvailable)
-                        continue;
-                    const absoluteMinutes = baseMinutes + (slot.timeOffsetMinutes || 0);
-                    const time = this.offsetToTime(absoluteMinutes);
-                    slots.push({
-                        slotId: slot.slotHash || `ot-${numericId}-${date}-${time}`,
-                        platform: this.name,
-                        time,
-                        type: slot.type || 'Standard',
-                        token: slot.slotAvailabilityToken || undefined,
-                    });
+            const byId = new Map();
+            for (const avail of data?.data?.availability ?? [])
+                byId.set(Number(avail.restaurantId), avail);
+            for (const id of missing) {
+                // A single-restaurant answer may omit restaurantId; fall back to position
+                const avail = byId.get(id) ?? (missing.length === 1 ? data?.data?.availability?.[0] : undefined);
+                const slots = [];
+                for (const day of avail?.availabilityDays ?? []) {
+                    for (const slot of (day.slots || [])) {
+                        if (!slot.isAvailable)
+                            continue;
+                        const time = this.offsetToTime(baseMinutes + (slot.timeOffsetMinutes || 0));
+                        slots.push({
+                            slotId: slot.slotHash || `ot-${id}-${date}-${time}`,
+                            platform: this.name,
+                            time,
+                            type: slot.type || 'Standard',
+                            token: slot.slotAvailabilityToken || undefined,
+                        });
+                    }
                 }
+                cache.set(CacheKeys.availability(this.name, id, date, partySize), slots, CacheTTL.AVAILABILITY);
+                result.set(id, slots);
             }
-            cache.set(cacheKey, slots, CacheTTL.AVAILABILITY);
-            return slots;
+            return result;
         }
         catch (error) {
+            // Report the failure. Returning no slots here would read as "fully booked".
             console.error('OpenTable availability error:', error instanceof Error ? error.message : error);
-            return [];
+            throw error;
         }
+    }
+    numericId(id) {
+        return typeof id === 'string' ? parseInt(this.extractId(id), 10) : id;
     }
     async getDetails(_id) {
         // OpenTable GraphQL has no clean details endpoint

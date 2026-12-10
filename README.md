@@ -52,16 +52,19 @@ angular.element(document.body).injector().get('Config').apiKey
 
 ### OpenTable
 
-OpenTable's API is behind Akamai Bot Manager, which only answers requests that carry a real browser's session. This server uses [impit](https://github.com/apify/impit) to match Chrome's TLS fingerprint, but it still needs cookies and a CSRF token from a browser you opened yourself. Akamai blocks automated browsers (a Playwright-driven Chrome gets "Access Denied"), so the session has to be copied by hand:
+OpenTable's API is behind Akamai Bot Manager, which only answers requests that carry a real browser's session. This server uses [impit](https://github.com/apify/impit) to match Chrome's TLS fingerprint, but it still needs cookies from a browser you opened yourself. Akamai blocks automated browsers (a Playwright-driven Chrome gets "Access Denied"), so the session has to be copied by hand:
 
 1. Open `https://www.opentable.com` in your browser and open the developer console.
 2. Run `copy(document.cookie)`, then `npm run setup -- opentable` and paste it at the cookie prompt.
-3. Run `copy(window.__CSRF_TOKEN__)` and paste it at the CSRF prompt.
-4. To book, not just search: sign in to OpenTable, find the `authCke` cookie under developer tools > Application > Cookies, and paste its value at the last prompt. Press Enter there to skip.
+3. To book, not just search: sign in to OpenTable, find the `authCke` cookie under developer tools > Application > Cookies, and paste its value at the last prompt. Press Enter there to skip.
 
-Input is hidden as you paste. With a working session, `search_restaurants` returns results from both Resy and OpenTable, and `check_availability` works for `opentable-*` restaurant IDs.
+Input is hidden as you paste. OpenTable used to require a CSRF token from the page as well; its pages no longer set one, and its own frontend sends the literal string `undefined` in that header, so the server does the same.
 
-**Untested.** `document.cookie` can't see cookies marked httpOnly, and at least two of Akamai's (`ak_bmsc`, `bm_s`) are. Whether OpenTable accepts a session without them has not been confirmed. If search still fails after pasting, copy the full `Cookie` request header from the network tab instead and paste that at the cookie prompt.
+**What works right now.** Tested on 2026-12-10 with a session copied this way: restaurant search and availability both work. Booking is untested.
+
+**Go easy on it.** OpenTable's bot protection rejects availability calls that lack Chrome's client-hint headers (the client sends them) and it blocks sessions that call too often. In testing, about ten availability calls in a few minutes, one of them malformed, got every further availability call refused with a 403 for several hours, while search kept working. The server therefore limits itself to 8 OpenTable calls a minute and never retries a 403. To check several restaurants, use `check_availability_many`: it fetches all the OpenTable ones in a single call. If you see a 403, wait a few hours and run setup again with fresh cookies.
+
+The client sends a Chrome user agent. To send the one from the browser your cookies came from, set `OPENTABLE_USER_AGENT` (Chrome only; anything else is ignored).
 
 **Session expiry:** the cookies last hours to days. When they expire, OpenTable calls fail with an error that says to re-run `npm run setup -- opentable`.
 
@@ -73,7 +76,7 @@ set_opentable_hashes(hashes: {"Autocomplete": "<new-hash>", "RestaurantsAvailabi
 
 ### Environment variables (hosted deployments)
 
-On a host that injects secrets for you, the server also reads `API_KEY`, `RESY_AUTH_TOKEN`, `RESY_EMAIL`, `RESY_PASSWORD`, `OPENTABLE_COOKIES`, `OPENTABLE_CSRF` and `OPENTABLE_AUTH_COOKIE`, and these take precedence over the local store. Don't put them in `.mcp.json`: that file usually lives in a project folder, in plain text, and is easy to commit.
+On a host that injects secrets for you, the server also reads `API_KEY`, `RESY_AUTH_TOKEN`, `RESY_EMAIL`, `RESY_PASSWORD`, `OPENTABLE_COOKIES` and `OPENTABLE_AUTH_COOKIE`, and these take precedence over the local store. Don't put them in `.mcp.json`: that file usually lives in a project folder, in plain text, and is easy to commit.
 
 ## Booking Flow
 
@@ -131,6 +134,7 @@ Searches, checks availability, and books the best matching slot in one call.
 | `find_table` | One-shot: search, check availability, and book |
 | `search_restaurants` | Search by name/location across Resy and OpenTable |
 | `check_availability` | Get available time slots |
+| `check_availability_many` | Time slots for several restaurants on one date (one OpenTable request for all of them) |
 | `get_booking_options` | Get book token and payment methods for a Resy slot |
 | `make_reservation` | Book via Resy (default) or OpenTable (pass `platform: "opentable"`) |
 | `list_reservations` | View upcoming Resy reservations |
