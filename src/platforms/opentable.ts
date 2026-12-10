@@ -21,10 +21,32 @@ const BOOKING_URL = 'https://www.opentable.com/dapi/booking/make-reservation';
 // sends this literal string in the x-csrf-token header. Match it.
 const NO_CSRF_TOKEN = 'undefined';
 
+// OpenTable's bot protection rejects API calls that lack the client-hint
+// headers a real Chrome sends, so the client sends a full browser header set.
+// The user agent can be replaced with the one from the browser the cookies
+// came from, by setting OPENTABLE_USER_AGENT.
+const DEFAULT_USER_AGENT =
+  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36';
+
+export function browserHeaders(userAgent: string): Record<string, string> {
+  // The client hints below describe Chrome, so any other browser's user agent
+  // would contradict them. Fall back to the default in that case.
+  if (!/Chrome\/\d+/.test(userAgent) || /Edg\/|OPR\//.test(userAgent)) userAgent = DEFAULT_USER_AGENT;
+  const major = userAgent.match(/Chrome\/(\d+)/)![1];
+  const platform = /Windows/.test(userAgent) ? 'Windows' : /Linux|X11/.test(userAgent) ? 'Linux' : 'macOS';
+  return {
+    'User-Agent': userAgent,
+    'Accept': '*/*',
+    'sec-ch-ua': `"Chromium";v="${major}", "Not/A)Brand";v="8"`,
+    'sec-ch-ua-mobile': '?0',
+    'sec-ch-ua-platform': `"${platform}"`,
+  };
+}
+
 // Default persisted query hashes -- overridden via the set_opentable_hashes tool when stale
 const DEFAULT_HASHES: Record<string, string> = {
   Autocomplete: 'fe1d118abd4c227750693027c2414d43014c2493f64f49bcef5a65274ce9c3c3',
-  RestaurantsAvailability: 'b2d05a06151b3cb21d9dfce4f021303eeba288fac347068b29c1cb66badc46af',
+  RestaurantsAvailability: '9d41be178447f0688ceebc509e9e1d8b68c48c02e37a6a5fe313a8231975a4a0',
 };
 
 // City coordinates for search
@@ -60,6 +82,7 @@ export interface OpenTableSession {
   csrfToken: string;
   hashes: Record<string, string>;
   authCookie: string | null;
+  userAgent: string;
 }
 
 export class OpenTablePlatformClient extends BasePlatformClient {
@@ -81,11 +104,12 @@ export class OpenTablePlatformClient extends BasePlatformClient {
   async getSession(): Promise<OpenTableSession | null> {
     // Read the store every time: the session is written by the setup script,
     // a separate process, and a cached copy would outlive a refresh.
-    const [cookies, csrfToken, hashesJson, authCookie] = await Promise.all([
+    const [cookies, csrfToken, hashesJson, authCookie, userAgent] = await Promise.all([
       getCredential('opentable-cookies'),
       getCredential('opentable-csrf'),
       getCredential('opentable-hashes'),
       getCredential('opentable-auth-cookie'),
+      getCredential('opentable-user-agent'),
     ]);
 
     if (!cookies) return null;
@@ -99,7 +123,7 @@ export class OpenTablePlatformClient extends BasePlatformClient {
       }
     }
 
-    return { cookies, csrfToken: csrfToken || NO_CSRF_TOKEN, hashes, authCookie };
+    return { cookies, csrfToken: csrfToken || NO_CSRF_TOKEN, hashes, authCookie, userAgent: userAgent || DEFAULT_USER_AGENT };
   }
 
   /**
@@ -109,13 +133,15 @@ export class OpenTablePlatformClient extends BasePlatformClient {
     cookies: string,
     csrfToken: string | null,
     hashes: Record<string, string> | null,
-    authCookie: string | null
+    authCookie: string | null,
+    userAgent: string | null = null
   ): Promise<void> {
     await setCredentials({
       'opentable-cookies': cookies,
       'opentable-csrf': csrfToken || NO_CSRF_TOKEN,
       'opentable-hashes': hashes ? JSON.stringify(hashes) : undefined,
       'opentable-auth-cookie': authCookie || undefined,
+      'opentable-user-agent': userAgent || undefined,
     });
   }
 
@@ -139,7 +165,9 @@ export class OpenTablePlatformClient extends BasePlatformClient {
   private getHeaders(session: OpenTableSession): Record<string, string> {
     return {
       'Content-Type': 'application/json',
-      'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+      ...browserHeaders(session.userAgent),
+      'ot-page-group': 'seo-landing-home',
+      'ot-page-type': 'home',
       'Origin': 'https://www.opentable.com',
       'Referer': 'https://www.opentable.com/',
       'x-csrf-token': session.csrfToken,
@@ -175,22 +203,15 @@ export class OpenTablePlatformClient extends BasePlatformClient {
       }
     );
 
-    let response = await doFetch();
+    const response = await doFetch();
 
-    // Akamai may challenge requests with a 403; retry with a brief pause
+    // No retry on 403: it comes from OpenTable's bot protection, and repeating
+    // a blocked request extends the block.
     if (response.status === 403) {
-      console.error(`OpenTable ${operationName}: got 403, retrying after 500ms...`);
-      await new Promise((r) => setTimeout(r, 500));
-      response = await doFetch();
+      throw new Error(`OpenTable blocked the request (403). Either it is rate limiting this session (wait 15 minutes or more before trying again) or the browser session has expired. ${setupHint('opentable')}`);
     }
-    if (response.status === 403) {
-      console.error(`OpenTable ${operationName}: got 403 again on retry, trying once more after 1s...`);
-      await new Promise((r) => setTimeout(r, 1000));
-      response = await doFetch();
-    }
-
-    if (response.status === 403) {
-      throw new Error(`OpenTable API returned 403; the browser session has probably expired. ${setupHint('opentable')}`);
+    if (response.status === 409) {
+      throw new Error(`OpenTable no longer recognises the stored query hash for ${operationName}. Pass the current hash to set_opentable_hashes.`);
     }
     if (!response.ok) {
       throw new Error(`OpenTable API returned ${response.status}`);
@@ -245,7 +266,6 @@ export class OpenTablePlatformClient extends BasePlatformClient {
     try {
       const data = await this.gql('RestaurantsAvailability', {
         onlyPop: false,
-        requestNewAvailability: true,
         forwardDays: 0,
         requireTimes: true,
         requireTypes: ['Standard', 'Experience'],

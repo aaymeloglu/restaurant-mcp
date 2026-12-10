@@ -50,6 +50,7 @@ export type CredentialKey =
   | 'opentable-phone'
   | 'opentable-cookies'
   | 'opentable-csrf'
+  | 'opentable-user-agent'
   | 'opentable-hashes';
 
 interface CredentialStore {
@@ -271,6 +272,7 @@ const ENV_VAR_MAP: Record<CredentialKey, string> = {
   'opentable-auth-cookie': 'OPENTABLE_AUTH_COOKIE',
   'opentable-phone': 'OPENTABLE_PHONE',
   'opentable-cookies': 'OPENTABLE_COOKIES',
+  'opentable-user-agent': 'OPENTABLE_USER_AGENT',
   'opentable-csrf': 'OPENTABLE_CSRF',
   'opentable-hashes': 'OPENTABLE_HASHES',
 };

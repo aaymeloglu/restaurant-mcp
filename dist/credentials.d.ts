@@ -7,7 +7,7 @@ export interface Keyring {
     set(value: string): Promise<void>;
 }
 export type StorageMode = 'os-keychain' | 'plaintext-file' | 'none';
-export type CredentialKey = 'resy-api-key' | 'resy-auth-token' | 'resy-email' | 'resy-password' | 'opentable-token' | 'opentable-auth-cookie' | 'opentable-phone' | 'opentable-cookies' | 'opentable-csrf' | 'opentable-hashes';
+export type CredentialKey = 'resy-api-key' | 'resy-auth-token' | 'resy-email' | 'resy-password' | 'opentable-token' | 'opentable-auth-cookie' | 'opentable-phone' | 'opentable-cookies' | 'opentable-csrf' | 'opentable-user-agent' | 'opentable-hashes';
 export declare function storeDir(): string;
 export declare function storePath(): string;
 /** Replace the OS keychain (tests). Pass null for "no keychain", undefined to restore the default. */
