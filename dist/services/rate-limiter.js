@@ -4,7 +4,9 @@
 // Rate limits per platform (requests per minute)
 const PLATFORM_LIMITS = {
     resy: { tokens: 20, refillRate: 20, interval: 60000 },
-    opentable: { tokens: 30, refillRate: 30, interval: 60000 },
+    // Kept low on purpose: a burst of about ten availability calls in a few
+    // minutes got a session blocked for hours.
+    opentable: { tokens: 6, refillRate: 6, interval: 60000 },
     tock: { tokens: 15, refillRate: 15, interval: 60000 },
 };
 export class RateLimiter {

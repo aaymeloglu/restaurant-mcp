@@ -60,7 +60,9 @@ OpenTable's API is behind Akamai Bot Manager, which only answers requests that c
 
 Input is hidden as you paste. OpenTable used to require a CSRF token from the page as well; its pages no longer set one, and its own frontend sends the literal string `undefined` in that header, so the server does the same.
 
-**What works right now.** Tested on 2026-12-10 with a session copied this way: restaurant search works. Availability is not confirmed end to end. OpenTable's bot protection rejects availability calls that lack Chrome's client-hint headers, and the client now sends them; with those headers, test calls reached OpenTable's servers. A burst of about ten test calls in a few minutes then got the session blocked (403), and it was still blocked 20 minutes later, so treat OpenTable availability as rate-limited to a few calls at a time. The client does not retry a 403. Booking depends on availability and is untested.
+**What works right now.** Tested on 2026-12-10 with a session copied this way: restaurant search and availability both work. Booking is untested.
+
+**Go easy on it.** OpenTable's bot protection rejects availability calls that lack Chrome's client-hint headers (the client sends them) and it blocks sessions that call too often. In testing, about ten availability calls in a few minutes, one of them malformed, got every further availability call refused with a 403 for several hours, while search kept working. The server therefore limits itself to 6 OpenTable calls a minute and never retries a 403. If you see a 403, wait a few hours and run setup again with fresh cookies.
 
 The client sends a Chrome user agent. To send the one from the browser your cookies came from, set `OPENTABLE_USER_AGENT` (Chrome only; anything else is ignored).
 
