@@ -138,6 +138,47 @@ export async function getRestaurantDetails(restaurantId) {
     return client.getDetails(parsed.id);
 }
 /**
+ * Check availability for several restaurants on one date. OpenTable
+ * restaurants are fetched in a single request; a failure for one restaurant
+ * or platform is reported on its own entry.
+ */
+export async function checkAvailabilityMany(restaurantIds, date, partySize) {
+    const message = (e) => (e instanceof Error ? e.message : String(e));
+    const openTableIds = restaurantIds.filter((id) => parseRestaurantId(id)?.platform === 'opentable');
+    let openTableSlots = null;
+    let openTableError = null;
+    if (openTableIds.length > 0) {
+        try {
+            openTableSlots = await openTableClient.getAvailabilityMany(openTableIds.map((id) => parseRestaurantId(id).id), date, partySize);
+        }
+        catch (e) {
+            openTableError = message(e);
+        }
+    }
+    return Promise.all(restaurantIds.map(async (restaurantId) => {
+        const parsed = parseRestaurantId(restaurantId);
+        if (!parsed)
+            return { restaurantId, error: `Invalid restaurant ID: ${restaurantId}` };
+        if (parsed.platform === 'opentable') {
+            if (!openTableSlots)
+                return { restaurantId, error: openTableError ?? 'OpenTable availability failed' };
+            return {
+                restaurantId,
+                platform: parsed.platform,
+                date,
+                partySize,
+                slots: openTableSlots.get(Number(parsed.id)) ?? [],
+            };
+        }
+        try {
+            return await checkAvailability(restaurantId, date, partySize);
+        }
+        catch (e) {
+            return { restaurantId, error: message(e) };
+        }
+    }));
+}
+/**
  * Check availability across platforms for a restaurant
  */
 export async function checkAvailability(restaurantId, date, partySize) {

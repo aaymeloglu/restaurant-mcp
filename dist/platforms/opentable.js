@@ -198,53 +198,76 @@ export class OpenTablePlatformClient extends BasePlatformClient {
         }
     }
     async getAvailability(id, date, partySize, requestedTime = '19:00') {
-        const numericId = typeof id === 'string' ? parseInt(this.extractId(id), 10) : id;
-        const cacheKey = CacheKeys.availability(this.name, numericId, date, partySize);
-        const cached = cache.get(cacheKey);
-        if (cached)
-            return cached;
+        const numericId = this.numericId(id);
+        return (await this.getAvailabilityMany([numericId], date, partySize, requestedTime)).get(numericId) ?? [];
+    }
+    /**
+     * Availability for several restaurants in one request. OpenTable's query
+     * takes a list of restaurants, and its bot protection counts requests, so
+     * one batched call is much safer than one call per restaurant.
+     */
+    async getAvailabilityMany(ids, date, partySize, requestedTime = '19:00') {
+        const numericIds = [...new Set(ids.map((id) => this.numericId(id)))];
+        const result = new Map();
+        const missing = [];
+        for (const id of numericIds) {
+            const cached = cache.get(CacheKeys.availability(this.name, id, date, partySize));
+            if (cached)
+                result.set(id, cached);
+            else
+                missing.push(id);
+        }
+        if (missing.length === 0)
+            return result;
         try {
             const data = await this.gql('RestaurantsAvailability', {
                 onlyPop: false,
                 forwardDays: 0,
                 requireTimes: true,
                 requireTypes: ['Standard', 'Experience'],
-                restaurantIds: [numericId],
+                restaurantIds: missing,
                 date,
                 time: requestedTime,
                 partySize,
                 databaseRegion: 'NA',
             });
-            const avail = data?.data?.availability?.[0];
-            if (!avail?.availabilityDays?.length)
-                return [];
             // Slot offsets are relative to the requested time
             const [baseH, baseM] = requestedTime.split(':').map(Number);
             const baseMinutes = baseH * 60 + baseM;
-            const slots = [];
-            for (const day of avail.availabilityDays) {
-                for (const slot of (day.slots || [])) {
-                    if (!slot.isAvailable)
-                        continue;
-                    const absoluteMinutes = baseMinutes + (slot.timeOffsetMinutes || 0);
-                    const time = this.offsetToTime(absoluteMinutes);
-                    slots.push({
-                        slotId: slot.slotHash || `ot-${numericId}-${date}-${time}`,
-                        platform: this.name,
-                        time,
-                        type: slot.type || 'Standard',
-                        token: slot.slotAvailabilityToken || undefined,
-                    });
+            const byId = new Map();
+            for (const avail of data?.data?.availability ?? [])
+                byId.set(Number(avail.restaurantId), avail);
+            for (const id of missing) {
+                // A single-restaurant answer may omit restaurantId; fall back to position
+                const avail = byId.get(id) ?? (missing.length === 1 ? data?.data?.availability?.[0] : undefined);
+                const slots = [];
+                for (const day of avail?.availabilityDays ?? []) {
+                    for (const slot of (day.slots || [])) {
+                        if (!slot.isAvailable)
+                            continue;
+                        const time = this.offsetToTime(baseMinutes + (slot.timeOffsetMinutes || 0));
+                        slots.push({
+                            slotId: slot.slotHash || `ot-${id}-${date}-${time}`,
+                            platform: this.name,
+                            time,
+                            type: slot.type || 'Standard',
+                            token: slot.slotAvailabilityToken || undefined,
+                        });
+                    }
                 }
+                cache.set(CacheKeys.availability(this.name, id, date, partySize), slots, CacheTTL.AVAILABILITY);
+                result.set(id, slots);
             }
-            cache.set(cacheKey, slots, CacheTTL.AVAILABILITY);
-            return slots;
+            return result;
         }
         catch (error) {
             // Report the failure. Returning no slots here would read as "fully booked".
             console.error('OpenTable availability error:', error instanceof Error ? error.message : error);
             throw error;
         }
+    }
+    numericId(id) {
+        return typeof id === 'string' ? parseInt(this.extractId(id), 10) : id;
     }
     async getDetails(_id) {
         // OpenTable GraphQL has no clean details endpoint

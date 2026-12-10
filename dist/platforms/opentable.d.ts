@@ -38,6 +38,13 @@ export declare class OpenTablePlatformClient extends BasePlatformClient {
     private gql;
     search(query: SearchQuery): Promise<Restaurant[]>;
     getAvailability(id: string | number, date: string, partySize: number, requestedTime?: string): Promise<TimeSlot[]>;
+    /**
+     * Availability for several restaurants in one request. OpenTable's query
+     * takes a list of restaurants, and its bot protection counts requests, so
+     * one batched call is much safer than one call per restaurant.
+     */
+    getAvailabilityMany(ids: Array<string | number>, date: string, partySize: number, requestedTime?: string): Promise<Map<number, TimeSlot[]>>;
+    private numericId;
     getDetails(_id: string | number): Promise<RestaurantDetails | null>;
     makeReservation(params: ReservationParams): Promise<ReservationResult>;
     isAvailable(): Promise<boolean>;

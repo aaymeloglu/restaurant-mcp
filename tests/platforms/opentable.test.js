@@ -139,6 +139,27 @@ describe('OpenTablePlatformClient', () => {
       expect(slots).toEqual([]);
     });
 
+    it('fetches several restaurants in one request', async () => {
+      await injectSession(client);
+      const slot = (o) => ({ isAvailable: true, timeOffsetMinutes: o, slotHash: 'h' + o, slotAvailabilityToken: 't' + o, type: 'Standard' });
+      mockFetch.mockResolvedValueOnce(mockJsonResponse({
+        data: { availability: [
+          { restaurantId: 222, availabilityDays: [{ slots: [slot(60)] }] },
+          { restaurantId: 111, availabilityDays: [{ slots: [slot(0), slot(30)] }] },
+        ] },
+      }));
+      const calls = mockFetch.mock.calls.length;
+      const result = await client.getAvailabilityMany(['111', 'opentable-222', 333], '2026-04-06', 2);
+      expect(mockFetch.mock.calls.length).toBe(calls + 1);
+      expect(JSON.parse(mockFetch.mock.calls.at(-1)[1].body).variables.restaurantIds).toEqual([111, 222, 333]);
+      expect(result.get(111).map((s) => s.time)).toEqual(['19:00', '19:30']);
+      expect(result.get(222).map((s) => s.time)).toEqual(['20:00']);
+      expect(result.get(333)).toEqual([]);
+      // Answers are cached per restaurant: no further request
+      await client.getAvailability('222', '2026-04-06', 2);
+      expect(mockFetch.mock.calls.length).toBe(calls + 1);
+    });
+
     it('reports a failure instead of returning no slots', async () => {
       await injectSession(client);
       mockFetch.mockRejectedValueOnce(new Error('timeout'));

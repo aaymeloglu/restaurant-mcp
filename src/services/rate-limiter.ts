@@ -25,7 +25,7 @@ const PLATFORM_LIMITS: Record<PlatformName, { tokens: number; refillRate: number
   resy: { tokens: 20, refillRate: 20, interval: 60000 },
   // Kept low on purpose: a burst of about ten availability calls in a few
   // minutes got a session blocked for hours.
-  opentable: { tokens: 6, refillRate: 6, interval: 60000 },
+  opentable: { tokens: 8, refillRate: 8, interval: 60000 },
   tock: { tokens: 15, refillRate: 15, interval: 60000 },
 };
 

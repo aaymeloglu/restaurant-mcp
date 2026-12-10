@@ -62,7 +62,7 @@ Input is hidden as you paste. OpenTable used to require a CSRF token from the pa
 
 **What works right now.** Tested on 2026-12-10 with a session copied this way: restaurant search and availability both work. Booking is untested.
 
-**Go easy on it.** OpenTable's bot protection rejects availability calls that lack Chrome's client-hint headers (the client sends them) and it blocks sessions that call too often. In testing, about ten availability calls in a few minutes, one of them malformed, got every further availability call refused with a 403 for several hours, while search kept working. The server therefore limits itself to 6 OpenTable calls a minute and never retries a 403. If you see a 403, wait a few hours and run setup again with fresh cookies.
+**Go easy on it.** OpenTable's bot protection rejects availability calls that lack Chrome's client-hint headers (the client sends them) and it blocks sessions that call too often. In testing, about ten availability calls in a few minutes, one of them malformed, got every further availability call refused with a 403 for several hours, while search kept working. The server therefore limits itself to 8 OpenTable calls a minute and never retries a 403. To check several restaurants, use `check_availability_many`: it fetches all the OpenTable ones in a single call. If you see a 403, wait a few hours and run setup again with fresh cookies.
 
 The client sends a Chrome user agent. To send the one from the browser your cookies came from, set `OPENTABLE_USER_AGENT` (Chrome only; anything else is ignored).
 
@@ -134,6 +134,7 @@ Searches, checks availability, and books the best matching slot in one call.
 | `find_table` | One-shot: search, check availability, and book |
 | `search_restaurants` | Search by name/location across Resy and OpenTable |
 | `check_availability` | Get available time slots |
+| `check_availability_many` | Time slots for several restaurants on one date (one OpenTable request for all of them) |
 | `get_booking_options` | Get book token and payment methods for a Resy slot |
 | `make_reservation` | Book via Resy (default) or OpenTable (pass `platform: "opentable"`) |
 | `list_reservations` | View upcoming Resy reservations |

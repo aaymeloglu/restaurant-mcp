@@ -23,6 +23,7 @@ import {
   getRestaurantById,
   getRestaurantsByIds,
   checkAvailability,
+  checkAvailabilityMany,
   getPlatformHealth,
 } from './services/search.js';
 import { rateLimiter } from './services/rate-limiter.js';
@@ -102,6 +103,12 @@ const checkAvailabilitySchema = z.object({
   date: z.string().describe('Date in YYYY-MM-DD format'),
   party_size: z.number().int().min(1).max(20).default(2).describe('Number of guests'),
   time: z.string().optional().describe('Preferred time (e.g., "7pm") to filter results'),
+});
+
+const checkAvailabilityManySchema = z.object({
+  restaurant_ids: z.array(z.string().min(1)).min(1).max(20).describe('Restaurant IDs (e.g., resy-12345, opentable-67890)'),
+  date: z.string().describe('Date in YYYY-MM-DD format'),
+  party_size: z.number().int().min(1).max(20).default(2).describe('Number of guests'),
 });
 
 const getBookingOptionsSchema = z.object({
@@ -185,6 +192,13 @@ export function registerTools(server: McpServer): void {
     const results = await checkAvailability(input.restaurant_id, input.date, input.party_size);
     return text(results);
   });
+
+  server.registerTool('check_availability_many', {
+    title: 'Check availability for several restaurants',
+    description: 'Check available time slots for several restaurants on one date. Prefer this over repeated check_availability calls: all OpenTable restaurants are fetched in one request, and OpenTable blocks sessions that make many requests.',
+    inputSchema: checkAvailabilityManySchema,
+    annotations: READ_REMOTE,
+  }, async (input) => text(await checkAvailabilityMany(input.restaurant_ids, input.date, input.party_size)));
 
   server.registerTool('get_booking_options', {
     title: 'Get booking options',
