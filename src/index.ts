@@ -9,11 +9,12 @@ import { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod/v4';
 
 import {
-  setCredential,
   getCredential,
   getResyAuthStatus,
   getOpenTableAuthStatus,
+  getStorageMode,
 } from './credentials.js';
+import { setupHint } from './setup-hint.js';
 import { resyClient } from './platforms/resy.js';
 import { openTableClient } from './platforms/opentable.js';
 import {
@@ -119,28 +120,13 @@ const makeReservationSchema = z.object({
   slot_availability_token: z.string().optional().describe('Slot availability token (OpenTable only, from availability check)'),
 });
 
-const setOpenTableSessionSchema = z.object({
-  cookies: z.string().min(1).describe('Full cookie string from browser (document.cookie) after loading opentable.com'),
-  csrf_token: z.string().min(1).describe('CSRF token from window.__CSRF_TOKEN__ on opentable.com'),
-  hashes: z.record(z.string(), z.string()).optional().describe('Optional updated persisted query hashes (e.g. {"Autocomplete": "abc...", "RestaurantsAvailability": "def..."})'),
-  auth_cookie: z.string().optional().describe('authCke cookie value from OpenTable login (for booking, not needed for search/availability)'),
+const setOpenTableHashesSchema = z.object({
+  hashes: z.record(z.string(), z.string().regex(/^[0-9a-f]{64}$/, 'sha256 hex digest')).describe('Persisted query hashes by operation name, e.g. {"Autocomplete": "abc...", "RestaurantsAvailability": "def..."}'),
 });
 
 const cancelReservationSchema = z.object({
   reservation_id: z.string().min(1).describe('Resy reservation to cancel: either the cancelToken/resy_token or the numeric confirmation number from make_reservation or list_reservations'),
   platform: z.enum(['resy']).describe('Platform (currently only Resy supported)'),
-});
-
-const setCredentialsSchema = z.object({
-  platform: z.enum(['resy', 'opentable']).describe('Platform to set credentials for'),
-  api_key: z.string().optional().describe('API key (Resy only)'),
-  auth_token: z.string().optional().describe('Auth token'),
-});
-
-const setLoginSchema = z.object({
-  platform: z.enum(['resy']).describe('Platform (Resy only)'),
-  email: z.string().email().describe('Account email'),
-  password: z.string().min(1).describe('Account password'),
 });
 
 const checkAuthStatusSchema = z.object({
@@ -273,41 +259,9 @@ export function registerTools(server: McpServer): void {
     return failure('Only Resy cancellations are currently supported.');
   });
 
-  server.registerTool('set_credentials', {
-    title: 'Set credentials',
-    description: 'Securely store API credentials.',
-    inputSchema: setCredentialsSchema,
-    annotations: WRITE_LOCAL,
-  }, async (input) => {
-    const stored: string[] = [];
-    if (input.platform === 'resy') {
-      if (input.api_key) { await setCredential('resy-api-key', input.api_key); stored.push('API key'); }
-      if (input.auth_token) { await setCredential('resy-auth-token', input.auth_token); stored.push('auth token'); }
-    } else if (input.auth_token) {
-      await setCredential('opentable-token', input.auth_token);
-      stored.push('auth token');
-    }
-    return text(stored.length > 0 ? `Stored ${stored.join(' and ')} for ${input.platform}.` : 'No credentials provided to store.');
-  });
-
-  server.registerTool('set_login', {
-    title: 'Set login',
-    description: 'Store email/password for automatic token refresh.',
-    inputSchema: setLoginSchema,
-    annotations: WRITE_LOCAL,
-  }, async (input) => {
-    if (input.platform !== 'resy') return failure('Only Resy login is currently supported.');
-    try {
-      await resyClient.login(input.email, input.password);
-      return text('Login successful! Token will auto-refresh when needed.');
-    } catch (error) {
-      return failure(`Login failed: ${error instanceof Error ? error.message : 'Invalid credentials'}`);
-    }
-  });
-
   server.registerTool('check_auth_status', {
     title: 'Check auth status',
-    description: 'Check if credentials are configured and valid.',
+    description: 'Check which credentials are configured and valid, and how they are stored. Never returns the credentials themselves. Credentials are set up by the user with `npm run setup` in a terminal, not through a tool.',
     inputSchema: checkAuthStatusSchema,
     annotations: READ_REMOTE,
   }, async (input) => {
@@ -319,12 +273,12 @@ export function registerTools(server: McpServer): void {
     }
     if (input.platform === 'opentable' || input.platform === 'all') {
       const status = await getOpenTableAuthStatus();
-      statuses.push({ ...status, isValid: true });
+      statuses.push({ ...status, hasSession: await openTableClient.isAvailable(), isValid: true });
     }
     if (input.platform === 'tock' || input.platform === 'all') {
       statuses.push({ platform: 'tock', hasApiKey: false, hasAuthToken: false, hasLogin: false, isValid: true });
     }
-    return text(statuses);
+    return text({ storage: await getStorageMode(), platforms: statuses });
   });
 
   server.registerTool('refresh_token', {
@@ -336,7 +290,7 @@ export function registerTools(server: McpServer): void {
     if (input.platform !== 'resy') return failure('Only Resy token refresh is supported.');
     const email = await getCredential('resy-email');
     const password = await getCredential('resy-password');
-    if (!email || !password) return failure('No login credentials stored. Use set_login first.');
+    if (!email || !password) return failure(`No Resy login is stored. ${setupHint('resy')}`);
     try {
       await resyClient.login(email, password);
       return text('Token refreshed successfully!');
@@ -345,19 +299,14 @@ export function registerTools(server: McpServer): void {
     }
   });
 
-  server.registerTool('set_opentable_session', {
-    title: 'Set OpenTable session',
-    description: 'Inject OpenTable browser session (cookies + CSRF token) for API access. Requires loading opentable.com in Playwright first to solve Akamai bot challenge.',
-    inputSchema: setOpenTableSessionSchema,
+  server.registerTool('set_opentable_hashes', {
+    title: 'Set OpenTable query hashes',
+    description: 'Override OpenTable persisted GraphQL query hashes when a search fails with "hash expired". Hashes are public identifiers, not credentials. The OpenTable session itself is entered by the user with `npm run setup -- opentable`, never through a tool.',
+    inputSchema: setOpenTableHashesSchema,
     annotations: WRITE_LOCAL,
   }, async (input) => {
-    await openTableClient.setSession(input.cookies, input.csrf_token, input.hashes || null, input.auth_cookie || null);
-    // Invalidate health cache so isAvailable() picks up the new session
-    cache.invalidate('health:opentable');
-    const parts = ['OpenTable session stored. Search and availability are now active.'];
-    if (input.auth_cookie) parts.push('Auth cookie included -- booking is also available.');
-    if (input.hashes) parts.push(`Updated ${Object.keys(input.hashes).length} persisted query hash(es).`);
-    return text(parts.join(' '));
+    await openTableClient.setHashes(input.hashes);
+    return text(`Updated ${Object.keys(input.hashes).length} persisted query hash(es).`);
   });
 
   server.registerTool('snipe_reservation', {

@@ -1,11 +1,12 @@
 import { Impit } from 'impit';
 import { BasePlatformClient, createRestaurantId } from './base.js';
-import { getCredential, setCredential } from '../credentials.js';
+import { getCredential, setCredentials } from '../credentials.js';
+import { setupHint } from '../setup-hint.js';
 import { cache, CacheKeys, CacheTTL } from '../services/cache.js';
 import { rateLimiter } from '../services/rate-limiter.js';
 const GQL_URL = 'https://www.opentable.com/dapi/fe/gql';
 const BOOKING_URL = 'https://www.opentable.com/dapi/booking/make-reservation';
-// Default persisted query hashes -- updated via set_opentable_session when stale
+// Default persisted query hashes -- overridden via the set_opentable_hashes tool when stale
 const DEFAULT_HASHES = {
     Autocomplete: 'fe1d118abd4c227750693027c2414d43014c2493f64f49bcef5a65274ce9c3c3',
     RestaurantsAvailability: 'b2d05a06151b3cb21d9dfce4f021303eeba288fac347068b29c1cb66badc46af',
@@ -35,8 +36,6 @@ function getCityCoords(location) {
 export class OpenTablePlatformClient extends BasePlatformClient {
     name = 'opentable';
     client;
-    // In-memory session state (loaded from credentials on first use)
-    _session = null;
     constructor() {
         super();
         this.client = new Impit({ browser: 'chrome' });
@@ -49,8 +48,8 @@ export class OpenTablePlatformClient extends BasePlatformClient {
      * - authCookie: authCke value for booking (optional, separate from session cookies)
      */
     async getSession() {
-        if (this._session)
-            return this._session;
+        // Read the store every time: the session is written by the setup script,
+        // a separate process, and a cached copy would outlive a refresh.
         const [cookies, csrfToken, hashesJson, authCookie] = await Promise.all([
             getCredential('opentable-cookies'),
             getCredential('opentable-csrf'),
@@ -68,27 +67,35 @@ export class OpenTablePlatformClient extends BasePlatformClient {
                 // Ignore malformed stored hashes; defaults still apply
             }
         }
-        this._session = { cookies, csrfToken, hashes, authCookie };
-        return this._session;
+        return { cookies, csrfToken, hashes, authCookie };
     }
     /**
-     * Store a new session. Called by the set_opentable_session tool.
+     * Store a new session. Called by the setup script.
      */
     async setSession(cookies, csrfToken, hashes, authCookie) {
-        await setCredential('opentable-cookies', cookies);
-        await setCredential('opentable-csrf', csrfToken);
-        if (hashes) {
-            await setCredential('opentable-hashes', JSON.stringify(hashes));
+        await setCredentials({
+            'opentable-cookies': cookies,
+            'opentable-csrf': csrfToken,
+            'opentable-hashes': hashes ? JSON.stringify(hashes) : undefined,
+            'opentable-auth-cookie': authCookie || undefined,
+        });
+    }
+    /**
+     * Override persisted query hashes. These identify OpenTable's GraphQL
+     * queries and are not secret. New values are merged over stored ones.
+     */
+    async setHashes(hashes) {
+        let stored = {};
+        const existing = await getCredential('opentable-hashes');
+        if (existing) {
+            try {
+                stored = JSON.parse(existing);
+            }
+            catch {
+                // Replace malformed stored hashes
+            }
         }
-        if (authCookie) {
-            await setCredential('opentable-auth-cookie', authCookie);
-        }
-        this._session = {
-            cookies,
-            csrfToken,
-            hashes: { ...DEFAULT_HASHES, ...(hashes || {}) },
-            authCookie: authCookie || this._session?.authCookie || null,
-        };
+        await setCredentials({ 'opentable-hashes': JSON.stringify({ ...stored, ...hashes }) });
     }
     getHeaders(session) {
         return {
@@ -103,7 +110,7 @@ export class OpenTablePlatformClient extends BasePlatformClient {
     async gql(operationName, variables) {
         const session = await this.getSession();
         if (!session) {
-            throw new Error('OpenTable session not initialized. Use set_opentable_session to inject browser cookies and CSRF token first.');
+            throw new Error(`OpenTable session not set up. ${setupHint('opentable')}`);
         }
         if (!await rateLimiter.acquire(this.name)) {
             throw new Error('Rate limited. Please try again later.');
@@ -134,6 +141,9 @@ export class OpenTablePlatformClient extends BasePlatformClient {
             await new Promise((r) => setTimeout(r, 1000));
             response = await doFetch();
         }
+        if (response.status === 403) {
+            throw new Error(`OpenTable API returned 403; the browser session has probably expired. ${setupHint('opentable')}`);
+        }
         if (!response.ok) {
             throw new Error(`OpenTable API returned ${response.status}`);
         }
@@ -141,7 +151,7 @@ export class OpenTablePlatformClient extends BasePlatformClient {
         if (data?.errors?.length > 0) {
             const err = data.errors[0];
             if (err.message?.includes('PersistedQueryNotFound')) {
-                throw new Error(`OpenTable persisted query hash expired for ${operationName}. Re-run set_opentable_session with fresh hashes.`);
+                throw new Error(`OpenTable persisted query hash expired for ${operationName}. Pass the current hash to set_opentable_hashes.`);
             }
             throw new Error(`OpenTable GraphQL error: ${err.message}`);
         }
@@ -225,14 +235,14 @@ export class OpenTablePlatformClient extends BasePlatformClient {
             return {
                 success: false,
                 platform: this.name,
-                error: 'OpenTable session not initialized. Use set_opentable_session first.',
+                error: `OpenTable session not set up. ${setupHint('opentable')}`,
             };
         }
         if (!session.authCookie) {
             return {
                 success: false,
                 platform: this.name,
-                error: 'OpenTable auth cookie not set. Log in to OpenTable via Playwright to get your authCke cookie, then pass it to set_opentable_session.',
+                error: `OpenTable booking needs a signed-in session (the authCke cookie). ${setupHint('opentable')}`,
             };
         }
         const numericId = parseInt(this.extractId(params.restaurantId), 10);
@@ -272,7 +282,7 @@ export class OpenTablePlatformClient extends BasePlatformClient {
                 return {
                     success: false,
                     platform: this.name,
-                    error: 'OpenTable session expired. Re-run set_opentable_session with fresh browser cookies.',
+                    error: `OpenTable session expired. ${setupHint('opentable')}`,
                 };
             }
             return { success: false, platform: this.name, error: msg };

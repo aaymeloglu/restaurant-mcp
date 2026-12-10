@@ -4,6 +4,7 @@
 
 import axios, { AxiosInstance, AxiosError } from 'axios';
 import { getCredential, getStoredCredential, setCredential } from '../credentials.js';
+import { setupHint } from '../setup-hint.js';
 import { BasePlatformClient } from './base.js';
 import type {
   PlatformName,
@@ -108,11 +109,16 @@ export class ResyPlatformClient extends BasePlatformClient {
       // Prefer the stored token: it is only written by a successful login/refresh,
       // whereas an env var (e.g. from the MCP client config) can go stale and would
       // otherwise force a password login on every server start.
-      this.authToken = (await getStoredCredential('resy-auth-token'))
-        ?? await getCredential('resy-auth-token');
+      // An unreadable store must not stop a server that is configured entirely
+      // through environment variables.
+      const stored = await getStoredCredential('resy-auth-token').catch((error) => {
+        console.error(`Resy: ignoring the local credential store: ${error instanceof Error ? error.message : error}`);
+        return null;
+      });
+      this.authToken = stored ?? await getCredential('resy-auth-token');
     }
     if (!this.apiKey) {
-      throw new Error('Resy API key not configured. Use set_credentials tool first.');
+      throw new Error(`Resy is not set up. ${setupHint('resy')}`);
     }
   }
 
@@ -151,7 +157,10 @@ export class ResyPlatformClient extends BasePlatformClient {
       );
 
       this.authToken = response.data.token;
-      await setCredential('resy-auth-token', this.authToken);
+      // The new token works for this process even if it cannot be saved.
+      await setCredential('resy-auth-token', this.authToken).catch((error) => {
+        console.error(`Resy: could not save the refreshed token: ${error instanceof Error ? error.message : error}`);
+      });
       return true;
     } catch (error) {
       const status = (error as { response?: { status?: number } })?.response?.status;
@@ -195,7 +204,10 @@ export class ResyPlatformClient extends BasePlatformClient {
         if (refreshed) {
           return this.request<T>(method, url, data, false);
         }
-        throw new Error('Resy authentication failed. Please update credentials using set_login tool.');
+        // Drop the cached values so a fresh setup run is picked up without a restart.
+        this.apiKey = null;
+        this.authToken = null;
+        throw new Error(`Resy authentication failed. ${setupHint('resy')}`);
       }
       throw error;
     }

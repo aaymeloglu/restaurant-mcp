@@ -1,5 +1,6 @@
 import axios, { AxiosInstance, AxiosError } from 'axios';
 import { getCredential, setCredential } from '../credentials.js';
+import { setupHint } from '../setup-hint.js';
 import type {
   ResySearchResult,
   ResyTimeSlot,
@@ -31,7 +32,7 @@ export class ResyClient {
       this.authToken = await getCredential('resy-auth-token');
     }
     if (!this.apiKey) {
-      throw new Error('Resy API key not configured. Use set_credentials tool first.');
+      throw new Error(`Resy is not set up. ${setupHint('resy')}`);
     }
   }
 
@@ -101,7 +102,7 @@ export class ResyClient {
         if (refreshed) {
           return this.request<T>(method, url, data, false);
         }
-        throw new Error('Resy authentication failed. Please update credentials using set_login tool.');
+        throw new Error(`Resy authentication failed. ${setupHint('resy')}`);
       }
       throw error;
     }

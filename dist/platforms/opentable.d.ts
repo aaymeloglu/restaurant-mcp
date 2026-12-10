@@ -1,7 +1,7 @@
 import { BasePlatformClient } from './base.js';
 import type { PlatformName, Restaurant, RestaurantDetails, TimeSlot, ReservationParams, ReservationResult, SearchQuery } from '../types/restaurant.js';
 /**
- * Browser session injected via the set_opentable_session tool.
+ * Browser session entered through `npm run setup -- opentable`.
  * OpenTable sits behind Akamai, so requests must carry real browser cookies
  * and the page's CSRF token; impit supplies a matching Chrome TLS fingerprint.
  */
@@ -14,7 +14,6 @@ export interface OpenTableSession {
 export declare class OpenTablePlatformClient extends BasePlatformClient {
     readonly name: PlatformName;
     private client;
-    private _session;
     constructor();
     /**
      * Load session from stored credentials. Session includes:
@@ -25,9 +24,14 @@ export declare class OpenTablePlatformClient extends BasePlatformClient {
      */
     getSession(): Promise<OpenTableSession | null>;
     /**
-     * Store a new session. Called by the set_opentable_session tool.
+     * Store a new session. Called by the setup script.
      */
     setSession(cookies: string, csrfToken: string, hashes: Record<string, string> | null, authCookie: string | null): Promise<void>;
+    /**
+     * Override persisted query hashes. These identify OpenTable's GraphQL
+     * queries and are not secret. New values are merged over stored ones.
+     */
+    setHashes(hashes: Record<string, string>): Promise<void>;
     private getHeaders;
     private gql;
     search(query: SearchQuery): Promise<Restaurant[]>;
