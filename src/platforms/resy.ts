@@ -4,6 +4,7 @@
 
 import axios, { AxiosInstance, AxiosError } from 'axios';
 import { getCredential, getStoredCredential, setCredential } from '../credentials.js';
+import { setupHint } from '../setup-hint.js';
 import { BasePlatformClient } from './base.js';
 import type {
   PlatformName,
@@ -112,7 +113,7 @@ export class ResyPlatformClient extends BasePlatformClient {
         ?? await getCredential('resy-auth-token');
     }
     if (!this.apiKey) {
-      throw new Error('Resy API key not configured. Use set_credentials tool first.');
+      throw new Error(`Resy is not set up. ${setupHint('resy')}`);
     }
   }
 
@@ -195,7 +196,10 @@ export class ResyPlatformClient extends BasePlatformClient {
         if (refreshed) {
           return this.request<T>(method, url, data, false);
         }
-        throw new Error('Resy authentication failed. Please update credentials using set_login tool.');
+        // Drop the cached values so a fresh setup run is picked up without a restart.
+        this.apiKey = null;
+        this.authToken = null;
+        throw new Error(`Resy authentication failed. ${setupHint('resy')}`);
       }
       throw error;
     }

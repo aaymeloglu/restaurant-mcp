@@ -72,6 +72,11 @@ export declare function checkAvailability(restaurantId: string, date: string, pa
  */
 export declare function getBookingOptions(restaurantId: string): Promise<BookingOptions>;
 /**
+ * Why a platform reported itself unavailable. A platform that was never set up
+ * says how to set it up, since "unavailable" alone gives an agent nothing to act on.
+ */
+export declare function unavailableReason(platform: string): Promise<string>;
+/**
  * Get platform health status
  */
 export declare function getPlatformHealth(): Promise<Record<PlatformName, boolean>>;

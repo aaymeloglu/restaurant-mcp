@@ -9,6 +9,8 @@ import { parseRestaurantId } from '../platforms/base.js';
 import { resyClient } from '../platforms/resy.js';
 import { openTableClient } from '../platforms/opentable.js';
 import { tockClient } from '../platforms/tock.js';
+import { getCredential } from '../credentials.js';
+import { setupHint } from '../setup-hint.js';
 // Platform clients registry
 const platformClients = {
     resy: resyClient,
@@ -39,7 +41,7 @@ export async function searchRestaurant(name, location, date, partySize = 2) {
         try {
             const isAvailable = await client.isAvailable();
             if (!isAvailable) {
-                platformErrors[platform] = 'Platform unavailable';
+                platformErrors[platform] = await unavailableReason(platform);
                 return [];
             }
             const results = await client.search({
@@ -205,6 +207,26 @@ export async function getBookingOptions(restaurantId) {
         phone: details.phone,
         website: details.website,
     };
+}
+/**
+ * Why a platform reported itself unavailable. A platform that was never set up
+ * says how to set it up, since "unavailable" alone gives an agent nothing to act on.
+ */
+export async function unavailableReason(platform) {
+    try {
+        if (platform === 'resy' && !(await getCredential('resy-api-key'))) {
+            return `Resy is not set up. ${setupHint('resy')}`;
+        }
+        if (platform === 'opentable' && !(await openTableClient.getSession())) {
+            return `OpenTable is not set up. ${setupHint('opentable')}`;
+        }
+        if (platform === 'tock')
+            return 'Tock is not supported.';
+    }
+    catch (error) {
+        return error instanceof Error ? error.message : 'Platform unavailable';
+    }
+    return 'Platform unavailable';
 }
 /**
  * Get platform health status

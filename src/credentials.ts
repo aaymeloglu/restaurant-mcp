@@ -3,15 +3,43 @@ import { homedir } from 'os';
 import { join } from 'path';
 import * as crypto from 'crypto';
 
-const CRED_DIR = join(homedir(), '.restaurant-mcp');
-const CRED_FILE = join(CRED_DIR, 'credentials.enc');
+/**
+ * Credential storage.
+ *
+ * Credentials live in one file, `credentials.v2.json`, in the store directory
+ * (`~/.restaurant-mcp`, or `RESTAURANT_MCP_DIR`). The file is encrypted with
+ * AES-256-GCM under a random 256-bit key that is kept in the operating
+ * system's keychain (macOS Keychain, Windows Credential Manager, or the Linux
+ * Secret Service). Only the key goes in the keychain, because some keychains
+ * cap the size of an entry and browser cookie strings exceed it.
+ *
+ * Where no keychain is reachable (a headless Linux box, or
+ * `RESTAURANT_MCP_KEYCHAIN=off`), the file is written unencrypted with mode
+ * 0600 and says so in its `mode` field.
+ *
+ * A store that exists but cannot be unlocked is never treated as empty and is
+ * never overwritten: every read and write throws a CredentialStoreError.
+ */
 
-// Use machine-specific key derivation for basic protection
-// Note: For stronger security on Windows, consider using node-dpapi or keytar with proper native setup
-function getEncryptionKey(): Buffer {
-  const machineId = `${homedir()}-restaurant-mcp-v1`;
-  return crypto.scryptSync(machineId, 'restaurant-mcp-salt', 32);
+const KEYCHAIN_SERVICE = 'restaurant-mcp';
+const KEYCHAIN_ACCOUNT = 'credential-store-key';
+const STORE_FILE = 'credentials.v2.json';
+const LEGACY_FILE = 'credentials.enc';
+
+export class CredentialStoreError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'CredentialStoreError';
+  }
 }
+
+/** Where the store's encryption key is kept. `get` resolves null when there is no key yet. */
+export interface Keyring {
+  get(): Promise<string | null>;
+  set(value: string): Promise<void>;
+}
+
+export type StorageMode = 'os-keychain' | 'plaintext-file' | 'none';
 
 export type CredentialKey =
   | 'resy-api-key'
@@ -29,39 +57,239 @@ interface CredentialStore {
   [key: string]: string;
 }
 
-async function loadCredentials(): Promise<CredentialStore> {
+type StoreFile =
+  | { version: 2; mode: 'os-keychain'; iv: string; tag: string; data: string }
+  | { version: 2; mode: 'plaintext-file'; store: CredentialStore };
+
+export function storeDir(): string {
+  return process.env.RESTAURANT_MCP_DIR || join(homedir(), '.restaurant-mcp');
+}
+
+export function storePath(): string {
+  return join(storeDir(), STORE_FILE);
+}
+
+// ---------------------------------------------------------------------------
+// Keychain access
+// ---------------------------------------------------------------------------
+
+let keyringOverride: Keyring | null | undefined;
+let warnedPlaintext = false;
+
+/** Replace the OS keychain (tests). Pass null for "no keychain", undefined to restore the default. */
+export function setKeyringForTests(keyring: Keyring | null | undefined): void {
+  keyringOverride = keyring;
+  warnedPlaintext = false;
+}
+
+async function getKeyring(): Promise<Keyring | null> {
+  if (keyringOverride !== undefined) return keyringOverride;
+  if (process.env.RESTAURANT_MCP_KEYCHAIN === 'off') return null;
   try {
-    await fs.mkdir(CRED_DIR, { recursive: true });
-    const encrypted = await fs.readFile(CRED_FILE);
-
-    const iv = encrypted.subarray(0, 16);
-    const authTag = encrypted.subarray(16, 32);
-    const data = encrypted.subarray(32);
-
-    const key = getEncryptionKey();
-    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
-    decipher.setAuthTag(authTag);
-
-    const decrypted = Buffer.concat([decipher.update(data), decipher.final()]);
-    return JSON.parse(decrypted.toString('utf8'));
+    const { AsyncEntry } = await import('@napi-rs/keyring');
+    const entry = new AsyncEntry(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT);
+    return {
+      get: () => entry.getPassword(),
+      set: (value: string) => entry.setPassword(value),
+    };
   } catch {
-    return {};
+    // The native module has no build for this platform.
+    return null;
   }
 }
 
-async function saveCredentials(store: CredentialStore): Promise<void> {
-  await fs.mkdir(CRED_DIR, { recursive: true });
+/** The existing key, or null when there is no keychain or it cannot be read. */
+async function readKey(): Promise<Buffer | null> {
+  const keyring = await getKeyring();
+  if (!keyring) return null;
+  let encoded: string | null;
+  try {
+    encoded = await keyring.get();
+  } catch {
+    return null;
+  }
+  if (!encoded) return null;
+  const key = Buffer.from(encoded, 'base64');
+  return key.length === 32 ? key : null;
+}
 
-  const key = getEncryptionKey();
-  const iv = crypto.randomBytes(16);
+/** The existing key, or a new one saved to the keychain. Null when no keychain is usable. */
+async function readOrCreateKey(): Promise<Buffer | null> {
+  const keyring = await getKeyring();
+  if (!keyring) return null;
+  try {
+    const existing = await keyring.get();
+    if (existing) {
+      const key = Buffer.from(existing, 'base64');
+      if (key.length === 32) return key;
+      throw new CredentialStoreError(
+        `The "${KEYCHAIN_SERVICE}" keychain entry does not hold a valid key. Remove it and re-run setup.`
+      );
+    }
+    await keyring.set(crypto.randomBytes(32).toString('base64'));
+    // Use what the keychain hands back, so two processes starting at once agree.
+    const stored = await keyring.get();
+    const key = stored ? Buffer.from(stored, 'base64') : null;
+    return key && key.length === 32 ? key : null;
+  } catch (error) {
+    if (error instanceof CredentialStoreError) throw error;
+    return null;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// File format
+// ---------------------------------------------------------------------------
+
+function encrypt(store: CredentialStore, key: Buffer): StoreFile {
+  const iv = crypto.randomBytes(12);
   const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const data = Buffer.concat([cipher.update(JSON.stringify(store), 'utf8'), cipher.final()]);
+  return {
+    version: 2,
+    mode: 'os-keychain',
+    iv: iv.toString('base64'),
+    tag: cipher.getAuthTag().toString('base64'),
+    data: data.toString('base64'),
+  };
+}
 
-  const data = JSON.stringify(store);
-  const encrypted = Buffer.concat([cipher.update(data, 'utf8'), cipher.final()]);
-  const authTag = cipher.getAuthTag();
+function decrypt(file: Extract<StoreFile, { mode: 'os-keychain' }>, key: Buffer): CredentialStore {
+  const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(file.iv, 'base64'));
+  decipher.setAuthTag(Buffer.from(file.tag, 'base64'));
+  const plain = Buffer.concat([decipher.update(Buffer.from(file.data, 'base64')), decipher.final()]);
+  return JSON.parse(plain.toString('utf8'));
+}
 
-  const combined = Buffer.concat([iv, authTag, encrypted]);
-  await fs.writeFile(CRED_FILE, combined);
+/**
+ * Stores written before version 2 were AES-256-GCM under a key derived from
+ * the home directory path. That key is reproducible by anyone who can read the
+ * file, so it is read once here and replaced.
+ */
+function decryptLegacy(encrypted: Buffer): CredentialStore | null {
+  try {
+    const key = crypto.scryptSync(`${homedir()}-restaurant-mcp-v1`, 'restaurant-mcp-salt', 32);
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, encrypted.subarray(0, 16));
+    decipher.setAuthTag(encrypted.subarray(16, 32));
+    const plain = Buffer.concat([decipher.update(encrypted.subarray(32)), decipher.final()]);
+    return JSON.parse(plain.toString('utf8'));
+  } catch {
+    return null;
+  }
+}
+
+async function readIfExists(path: string): Promise<Buffer | null> {
+  try {
+    return await fs.readFile(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw new CredentialStoreError(`Cannot read ${path}: ${(error as Error).message}`);
+  }
+}
+
+const LOCKED_HELP =
+  'It has not been changed. Unlock or allow access to the OS keychain and try again, ' +
+  'or delete the file and re-run `npm run setup` in a terminal.';
+
+/** Read the current store. Null when there is none; throws when it cannot be unlocked. */
+async function readStore(): Promise<CredentialStore | null> {
+  const path = storePath();
+  const raw = await readIfExists(path);
+  if (!raw) return null;
+
+  let file: StoreFile;
+  try {
+    file = JSON.parse(raw.toString('utf8'));
+  } catch {
+    throw new CredentialStoreError(`${path} is not a valid credential store. ${LOCKED_HELP}`);
+  }
+  if (file.version !== 2) {
+    throw new CredentialStoreError(`${path} has an unsupported version. ${LOCKED_HELP}`);
+  }
+  if (file.mode === 'plaintext-file') return file.store;
+  const key = await readKey();
+  if (!key) {
+    throw new CredentialStoreError(
+      `${path} is encrypted, and its key could not be read from the OS keychain. ${LOCKED_HELP}`
+    );
+  }
+  try {
+    return decrypt(file, key);
+  } catch {
+    throw new CredentialStoreError(
+      `${path} could not be decrypted with the key in the OS keychain. ${LOCKED_HELP}`
+    );
+  }
+}
+
+/**
+ * Load the store, migrating one from before version 2 if that is all there is.
+ * Must run under the write lock, because migration writes.
+ */
+async function loadLocked(): Promise<CredentialStore> {
+  const current = await readStore();
+  if (current) return current;
+
+  const legacyPath = join(storeDir(), LEGACY_FILE);
+  const legacyRaw = await readIfExists(legacyPath);
+  if (legacyRaw) {
+    const legacy = decryptLegacy(legacyRaw);
+    if (legacy) {
+      await saveCredentials(legacy);
+      await fs.rm(legacyPath, { force: true });
+      return legacy;
+    }
+  }
+  return {};
+}
+
+async function loadCredentials(): Promise<CredentialStore> {
+  // The common case needs no lock. Only a first run after upgrading migrates.
+  return (await readStore()) ?? withWriteLock(loadLocked);
+}
+
+async function saveCredentials(store: CredentialStore): Promise<void> {
+  const dir = storeDir();
+  await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+
+  const key = await readOrCreateKey();
+  let file: StoreFile;
+  if (key) {
+    file = encrypt(store, key);
+  } else {
+    file = { version: 2, mode: 'plaintext-file', store };
+    if (!warnedPlaintext) {
+      warnedPlaintext = true;
+      console.error(
+        `restaurant-mcp: no OS keychain is available, so ${storePath()} is stored unencrypted (file mode 0600).`
+      );
+    }
+  }
+
+  // Write to a temp file and rename, so a crash cannot leave a half-written store.
+  const tmp = join(dir, `${STORE_FILE}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`);
+  await fs.writeFile(tmp, JSON.stringify(file), { mode: 0o600 });
+  await fs.rename(tmp, storePath());
+}
+
+// Serialise read-modify-write cycles within this process.
+let writeQueue: Promise<unknown> = Promise.resolve();
+function withWriteLock<T>(fn: () => Promise<T>): Promise<T> {
+  const run = writeQueue.then(fn, fn);
+  writeQueue = run.catch(() => undefined);
+  return run;
+}
+
+/** How the store on disk is protected right now. */
+export async function getStorageMode(): Promise<StorageMode> {
+  const raw = await readIfExists(storePath());
+  if (!raw) return 'none';
+  try {
+    const file = JSON.parse(raw.toString('utf8')) as StoreFile;
+    return file.mode === 'plaintext-file' ? 'plaintext-file' : 'os-keychain';
+  } catch {
+    return 'none';
+  }
 }
 
 // Map credential keys to environment variable names
@@ -85,13 +313,13 @@ export async function getCredential(key: CredentialKey): Promise<string | null> 
     return process.env[envVar] as string;
   }
 
-  // Fall back to encrypted file storage
+  // Fall back to the local credential store
   const store = await loadCredentials();
   return store[key] || null;
 }
 
 /**
- * Read a credential from the encrypted store only, ignoring environment variables.
+ * Read a credential from the local store only, ignoring environment variables.
  * Used for values the server itself refreshes (e.g. Resy auth tokens), where a
  * stale env var must not shadow the newer stored value.
  */
@@ -101,19 +329,30 @@ export async function getStoredCredential(key: CredentialKey): Promise<string | 
 }
 
 export async function setCredential(key: CredentialKey, value: string): Promise<void> {
-  const store = await loadCredentials();
-  store[key] = value;
-  await saveCredentials(store);
+  await setCredentials({ [key]: value });
+}
+
+/** Store several credentials in one write. */
+export async function setCredentials(values: Partial<Record<CredentialKey, string>>): Promise<void> {
+  await withWriteLock(async () => {
+    const store = await loadLocked();
+    for (const [key, value] of Object.entries(values)) {
+      if (value !== undefined) store[key] = value;
+    }
+    await saveCredentials(store);
+  });
 }
 
 export async function deleteCredential(key: CredentialKey): Promise<boolean> {
-  const store = await loadCredentials();
-  if (key in store) {
-    delete store[key];
-    await saveCredentials(store);
-    return true;
-  }
-  return false;
+  return withWriteLock(async () => {
+    const store = await loadLocked();
+    if (key in store) {
+      delete store[key];
+      await saveCredentials(store);
+      return true;
+    }
+    return false;
+  });
 }
 
 export async function getAllCredentialKeys(): Promise<CredentialKey[]> {
