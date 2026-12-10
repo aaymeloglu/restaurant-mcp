@@ -23,6 +23,12 @@ const mockCredentials = {};
 vi.mock('../../dist/credentials.js', () => ({
   getCredential: vi.fn((key) => Promise.resolve(mockCredentials[key] || null)),
   setCredential: vi.fn((key, val) => { mockCredentials[key] = val; return Promise.resolve(); }),
+  setCredentials: vi.fn((values) => {
+    for (const [key, val] of Object.entries(values)) {
+      if (val !== undefined) mockCredentials[key] = val;
+    }
+    return Promise.resolve();
+  }),
 }));
 
 const { cache } = await import('../../dist/services/cache.js');
@@ -133,11 +139,37 @@ describe('OpenTablePlatformClient', () => {
       expect(slots).toEqual([]);
     });
 
-    it('returns empty array on error', async () => {
+    it('fetches several restaurants in one request', async () => {
+      await injectSession(client);
+      const slot = (o) => ({ isAvailable: true, timeOffsetMinutes: o, slotHash: 'h' + o, slotAvailabilityToken: 't' + o, type: 'Standard' });
+      mockFetch.mockResolvedValueOnce(mockJsonResponse({
+        data: { availability: [
+          { restaurantId: 222, availabilityDays: [{ slots: [slot(60)] }] },
+          { restaurantId: 111, availabilityDays: [{ slots: [slot(0), slot(30)] }] },
+        ] },
+      }));
+      const calls = mockFetch.mock.calls.length;
+      const result = await client.getAvailabilityMany(['111', 'opentable-222', 333], '2026-04-06', 2);
+      expect(mockFetch.mock.calls.length).toBe(calls + 1);
+      expect(JSON.parse(mockFetch.mock.calls.at(-1)[1].body).variables.restaurantIds).toEqual([111, 222, 333]);
+      expect(result.get(111).map((s) => s.time)).toEqual(['19:00', '19:30']);
+      expect(result.get(222).map((s) => s.time)).toEqual(['20:00']);
+      expect(result.get(333)).toEqual([]);
+      // Answers are cached per restaurant: no further request
+      await client.getAvailability('222', '2026-04-06', 2);
+      expect(mockFetch.mock.calls.length).toBe(calls + 1);
+    });
+
+    it('reports a failure instead of returning no slots', async () => {
       await injectSession(client);
       mockFetch.mockRejectedValueOnce(new Error('timeout'));
-      const slots = await client.getAvailability('31468', '2026-04-05', 2);
-      expect(slots).toEqual([]);
+      await expect(client.getAvailability('31468', '2026-04-05', 2)).rejects.toThrow('timeout');
+    });
+
+    it('reports a blocked request instead of returning no slots', async () => {
+      await injectSession(client);
+      mockFetch.mockResolvedValue(mockJsonResponse({}, 403));
+      await expect(client.getAvailability('31468', '2026-04-05', 2)).rejects.toThrow('403');
     });
   });
 
@@ -148,7 +180,8 @@ describe('OpenTablePlatformClient', () => {
         slotId: 'hash1', date: '2026-04-05', partySize: 2, token: 'token1',
       });
       expect(result.success).toBe(false);
-      expect(result.error).toContain('session not initialized');
+      expect(result.error).toContain('session not set up');
+      expect(result.error).toContain('npm run setup -- opentable');
     });
 
     it('returns auth error when session exists but no auth cookie', async () => {
@@ -158,7 +191,9 @@ describe('OpenTablePlatformClient', () => {
         slotId: 'hash1', date: '2026-04-05', partySize: 2, token: 'token1',
       });
       expect(result.success).toBe(false);
-      expect(result.error).toContain('auth cookie not set');
+      expect(result.error).toContain('authCke');
+      expect(result.error).toContain('npm run setup -- opentable');
+      expect(result.error).toContain('Do not ask for them or accept them in chat');
     });
   });
 
@@ -169,11 +204,43 @@ describe('OpenTablePlatformClient', () => {
       expect(await client.isAvailable()).toBe(true);
     });
 
+    it('needs only cookies, and sends the header value OpenTable\'s own page sends', async () => {
+      await client.setSession('cookies=abc', null, null, null);
+      const session = await client.getSession();
+      expect(session.csrfToken).toBe('undefined');
+      expect(await client.isAvailable()).toBe(true);
+    });
+
     it('accepts custom hashes', async () => {
       await client.setSession('cookies=abc', 'csrf-123', { Autocomplete: 'newhash' }, null);
       const session = await client.getSession();
       expect(session.hashes.Autocomplete).toBe('newhash');
       expect(session.hashes.RestaurantsAvailability).toBeTruthy();
+    });
+
+    it('picks up a session written by another process', async () => {
+      await client.setSession('cookies=old', 'csrf-old', null, null);
+      expect((await client.getSession()).cookies).toBe('cookies=old');
+      // The setup script writes the store directly, without this client.
+      mockCredentials['opentable-cookies'] = 'cookies=new';
+      expect((await client.getSession()).cookies).toBe('cookies=new');
+    });
+
+    it('keeps a stored sign-in when a refresh has none', async () => {
+      await client.setSession('cookies=abc', 'csrf-123', null, 'auth-1');
+      await client.setSession('cookies=def', 'csrf-456', null, null);
+      expect((await client.getSession()).authCookie).toBe('auth-1');
+    });
+  });
+
+  describe('setHashes', () => {
+    it('merges new hashes over stored ones without touching the session', async () => {
+      await client.setSession('cookies=abc', 'csrf-123', { Autocomplete: 'a1' }, null);
+      await client.setHashes({ RestaurantsAvailability: 'r2' });
+      const session = await client.getSession();
+      expect(session.hashes.Autocomplete).toBe('a1');
+      expect(session.hashes.RestaurantsAvailability).toBe('r2');
+      expect(session.cookies).toBe('cookies=abc');
     });
   });
 

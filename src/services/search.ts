@@ -21,6 +21,8 @@ import { PlatformClient, parseRestaurantId } from '../platforms/base.js';
 import { resyClient } from '../platforms/resy.js';
 import { openTableClient } from '../platforms/opentable.js';
 import { tockClient } from '../platforms/tock.js';
+import { getCredential } from '../credentials.js';
+import { setupHint } from '../setup-hint.js';
 
 // Platform clients registry
 const platformClients: Record<PlatformName, PlatformClient> = {
@@ -78,7 +80,7 @@ export async function searchRestaurant(
     try {
       const isAvailable = await client.isAvailable();
       if (!isAvailable) {
-        platformErrors[platform] = 'Platform unavailable';
+        platformErrors[platform] = await unavailableReason(platform);
         return [];
       }
 
@@ -201,6 +203,52 @@ export async function getRestaurantDetails(
 }
 
 /**
+ * Check availability for several restaurants on one date. OpenTable
+ * restaurants are fetched in a single request; a failure for one restaurant
+ * or platform is reported on its own entry.
+ */
+export async function checkAvailabilityMany(
+  restaurantIds: string[],
+  date: string,
+  partySize: number
+): Promise<Array<AvailabilityResult | { restaurantId: string; error: string }>> {
+  const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+  const openTableIds = restaurantIds.filter((id) => parseRestaurantId(id)?.platform === 'opentable');
+
+  let openTableSlots: Map<number, TimeSlot[]> | null = null;
+  let openTableError: string | null = null;
+  if (openTableIds.length > 0) {
+    try {
+      openTableSlots = await openTableClient.getAvailabilityMany(
+        openTableIds.map((id) => parseRestaurantId(id)!.id), date, partySize
+      );
+    } catch (e) {
+      openTableError = message(e);
+    }
+  }
+
+  return Promise.all(restaurantIds.map(async (restaurantId) => {
+    const parsed = parseRestaurantId(restaurantId);
+    if (!parsed) return { restaurantId, error: `Invalid restaurant ID: ${restaurantId}` };
+    if (parsed.platform === 'opentable') {
+      if (!openTableSlots) return { restaurantId, error: openTableError ?? 'OpenTable availability failed' };
+      return {
+        restaurantId,
+        platform: parsed.platform,
+        date,
+        partySize,
+        slots: openTableSlots.get(Number(parsed.id)) ?? [],
+      } as AvailabilityResult;
+    }
+    try {
+      return await checkAvailability(restaurantId, date, partySize);
+    } catch (e) {
+      return { restaurantId, error: message(e) };
+    }
+  }));
+}
+
+/**
  * Check availability across platforms for a restaurant
  */
 export async function checkAvailability(
@@ -287,6 +335,25 @@ export async function getBookingOptions(restaurantId: string): Promise<BookingOp
     phone: details.phone,
     website: details.website,
   };
+}
+
+/**
+ * Why a platform reported itself unavailable. A platform that was never set up
+ * says how to set it up, since "unavailable" alone gives an agent nothing to act on.
+ */
+export async function unavailableReason(platform: string): Promise<string> {
+  try {
+    if (platform === 'resy' && !(await getCredential('resy-api-key'))) {
+      return `Resy is not set up. ${setupHint('resy')}`;
+    }
+    if (platform === 'opentable' && !(await openTableClient.getSession())) {
+      return `OpenTable is not set up. ${setupHint('opentable')}`;
+    }
+    if (platform === 'tock') return 'Tock is not supported.';
+  } catch (error) {
+    return error instanceof Error ? error.message : 'Platform unavailable';
+  }
+  return 'Platform unavailable';
 }
 
 /**

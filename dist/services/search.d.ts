@@ -64,6 +64,15 @@ export declare function getRestaurantsByIds(restaurantIds: string[]): Promise<Re
  */
 export declare function getRestaurantDetails(restaurantId: string): Promise<RestaurantDetails | null>;
 /**
+ * Check availability for several restaurants on one date. OpenTable
+ * restaurants are fetched in a single request; a failure for one restaurant
+ * or platform is reported on its own entry.
+ */
+export declare function checkAvailabilityMany(restaurantIds: string[], date: string, partySize: number): Promise<Array<AvailabilityResult | {
+    restaurantId: string;
+    error: string;
+}>>;
+/**
  * Check availability across platforms for a restaurant
  */
 export declare function checkAvailability(restaurantId: string, date: string, partySize: number): Promise<AvailabilityResult>;
@@ -71,6 +80,11 @@ export declare function checkAvailability(restaurantId: string, date: string, pa
  * Get all booking options for a restaurant
  */
 export declare function getBookingOptions(restaurantId: string): Promise<BookingOptions>;
+/**
+ * Why a platform reported itself unavailable. A platform that was never set up
+ * says how to set it up, since "unavailable" alone gives an agent nothing to act on.
+ */
+export declare function unavailableReason(platform: string): Promise<string>;
 /**
  * Get platform health status
  */
