@@ -154,10 +154,34 @@ describe('OpenTablePlatformClient', () => {
       expect(JSON.parse(mockFetch.mock.calls.at(-1)[1].body).variables.restaurantIds).toEqual([111, 222, 333]);
       expect(result.get(111).map((s) => s.time)).toEqual(['19:00', '19:30']);
       expect(result.get(222).map((s) => s.time)).toEqual(['20:00']);
-      expect(result.get(333)).toEqual([]);
+      // No record for 333: report nothing rather than an empty list, which would read as fully booked
+      expect(result.has(333)).toBe(false);
       // Answers are cached per restaurant: no further request
       await client.getAvailability('222', '2026-04-06', 2);
       expect(mockFetch.mock.calls.length).toBe(calls + 1);
+    });
+
+    it('keeps the batch when OpenTable returns a null entry for a restaurant it cannot serve', async () => {
+      await injectSession(client);
+      const slot = (o) => ({ isAvailable: true, timeOffsetMinutes: o, slotHash: 'h' + o, slotAvailabilityToken: 't' + o, type: 'Standard' });
+      mockFetch.mockResolvedValueOnce(mockJsonResponse({
+        data: { availability: [
+          { restaurantId: 111, availabilityDays: [{ slots: [slot(0)] }] },
+          null,
+        ] },
+      }));
+      const result = await client.getAvailabilityMany([111, 444], '2026-04-07', 2);
+      expect(result.get(111).map((s) => s.time)).toEqual(['19:00']);
+      expect(result.has(444)).toBe(false);
+      // The missing answer is not cached as "no slots"
+      mockFetch.mockResolvedValueOnce(mockJsonResponse({ data: { availability: [null] } }));
+      await expect(client.getAvailability(444, '2026-04-07', 2)).rejects.toThrow('no availability');
+    });
+
+    it('reports a restaurant OpenTable returns null for instead of crashing or returning no slots', async () => {
+      await injectSession(client);
+      mockFetch.mockResolvedValueOnce(mockJsonResponse({ data: { availability: [null] } }));
+      await expect(client.getAvailability('328303', '2026-04-05', 2)).rejects.toThrow('no availability');
     });
 
     it('reports a failure instead of returning no slots', async () => {

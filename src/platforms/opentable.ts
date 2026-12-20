@@ -85,6 +85,10 @@ export interface OpenTableSession {
   userAgent: string;
 }
 
+export function noAvailabilityRecord(id: number | string): string {
+  return `OpenTable returned no availability record for restaurant ${id}. It may be closed or not take online reservations.`;
+}
+
 export class OpenTablePlatformClient extends BasePlatformClient {
   readonly name: PlatformName = 'opentable';
   private client: Impit;
@@ -258,13 +262,19 @@ export class OpenTablePlatformClient extends BasePlatformClient {
     requestedTime = '19:00'
   ): Promise<TimeSlot[]> {
     const numericId = this.numericId(id);
-    return (await this.getAvailabilityMany([numericId], date, partySize, requestedTime)).get(numericId) ?? [];
+    const slots = (await this.getAvailabilityMany([numericId], date, partySize, requestedTime)).get(numericId);
+    if (!slots) throw new Error(noAvailabilityRecord(numericId));
+    return slots;
   }
 
   /**
    * Availability for several restaurants in one request. OpenTable's query
    * takes a list of restaurants, and its bot protection counts requests, so
    * one batched call is much safer than one call per restaurant.
+   *
+   * A restaurant OpenTable returns no record for (it answers null for one it
+   * cannot serve, such as a closed restaurant) is left out of the map, so the
+   * caller can report it instead of showing it as fully booked.
    */
   async getAvailabilityMany(
     ids: Array<string | number>,
@@ -300,11 +310,14 @@ export class OpenTablePlatformClient extends BasePlatformClient {
       const baseMinutes = baseH * 60 + baseM;
 
       const byId = new Map<number, any>();
-      for (const avail of data?.data?.availability ?? []) byId.set(Number(avail.restaurantId), avail);
+      for (const avail of data?.data?.availability ?? []) {
+        if (avail) byId.set(Number(avail.restaurantId), avail);
+      }
 
       for (const id of missing) {
         // A single-restaurant answer may omit restaurantId; fall back to position
         const avail = byId.get(id) ?? (missing.length === 1 ? data?.data?.availability?.[0] : undefined);
+        if (!avail) continue;
         const slots: TimeSlot[] = [];
         for (const day of avail?.availabilityDays ?? []) {
           for (const slot of (day.slots || [])) {

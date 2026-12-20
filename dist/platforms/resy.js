@@ -23,6 +23,8 @@ export class ResyPlatformClient extends BasePlatformClient {
     client;
     apiKey = null;
     authToken = null;
+    // One login shared by every request that finds the token expired at once
+    refreshing = null;
     constructor() {
         super();
         this.client = axios.create({
@@ -68,7 +70,13 @@ export class ResyPlatformClient extends BasePlatformClient {
         }
         return headers;
     }
-    async refreshToken() {
+    refreshToken() {
+        if (!this.refreshing) {
+            this.refreshing = this.loginWithStoredPassword().finally(() => { this.refreshing = null; });
+        }
+        return this.refreshing;
+    }
+    async loginWithStoredPassword() {
         const email = await getCredential('resy-email');
         const password = await getCredential('resy-password');
         if (!email || !password) {
@@ -354,11 +362,23 @@ export class ResyPlatformClient extends BasePlatformClient {
         try {
             await this.ensureCredentials();
             // Health check: use a targeted query to avoid downloading the full venue catalog
-            const response = await this.client.get('/4/find', {
+            const check = () => this.client.get('/4/find', {
                 headers: this.getHeaders(),
                 params: { lat: 30.2672, long: -97.7431, day: this.today(), party_size: 2, query: 'health_check' },
                 timeout: 10000,
             });
+            let response;
+            try {
+                response = await check();
+            }
+            catch (error) {
+                // An expired token is not an outage: refresh it as a real request would
+                const status = error instanceof AxiosError ? error.response?.status : undefined;
+                if ((status === 401 || status === 419) && await this.refreshToken())
+                    response = await check();
+                else
+                    throw error;
+            }
             const available = response.status === 200;
             cache.set(cacheKey, available, CacheTTL.PLATFORM_HEALTH);
             return available;

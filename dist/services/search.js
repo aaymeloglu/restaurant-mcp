@@ -7,7 +7,7 @@
  */
 import { parseRestaurantId } from '../platforms/base.js';
 import { resyClient } from '../platforms/resy.js';
-import { openTableClient } from '../platforms/opentable.js';
+import { openTableClient, noAvailabilityRecord } from '../platforms/opentable.js';
 import { tockClient } from '../platforms/tock.js';
 import { getCredential } from '../credentials.js';
 import { setupHint } from '../setup-hint.js';
@@ -162,12 +162,15 @@ export async function checkAvailabilityMany(restaurantIds, date, partySize) {
         if (parsed.platform === 'opentable') {
             if (!openTableSlots)
                 return { restaurantId, error: openTableError ?? 'OpenTable availability failed' };
+            const slots = openTableSlots.get(Number(parsed.id));
+            if (!slots)
+                return { restaurantId, error: noAvailabilityRecord(parsed.id) };
             return {
                 restaurantId,
                 platform: parsed.platform,
                 date,
                 partySize,
-                slots: openTableSlots.get(Number(parsed.id)) ?? [],
+                slots,
             };
         }
         try {
