@@ -19,10 +19,12 @@ export declare class ResyPlatformClient extends BasePlatformClient {
     private client;
     private apiKey;
     private authToken;
+    private refreshing;
     constructor();
     private ensureCredentials;
     private getHeaders;
     private refreshToken;
+    private loginWithStoredPassword;
     private request;
     search(query: SearchQuery): Promise<Restaurant[]>;
     private getLocationSlug;

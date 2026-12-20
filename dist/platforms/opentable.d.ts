@@ -13,6 +13,7 @@ export interface OpenTableSession {
     authCookie: string | null;
     userAgent: string;
 }
+export declare function noAvailabilityRecord(id: number | string): string;
 export declare class OpenTablePlatformClient extends BasePlatformClient {
     readonly name: PlatformName;
     private client;
@@ -42,6 +43,10 @@ export declare class OpenTablePlatformClient extends BasePlatformClient {
      * Availability for several restaurants in one request. OpenTable's query
      * takes a list of restaurants, and its bot protection counts requests, so
      * one batched call is much safer than one call per restaurant.
+     *
+     * A restaurant OpenTable returns no record for (it answers null for one it
+     * cannot serve, such as a closed restaurant) is left out of the map, so the
+     * caller can report it instead of showing it as fully booked.
      */
     getAvailabilityMany(ids: Array<string | number>, date: string, partySize: number, requestedTime?: string): Promise<Map<number, TimeSlot[]>>;
     private numericId;
